@@ -152,7 +152,7 @@ impl RaceConfigBuilder {
         self
     }
 
-    /// DRIFT on a crossover child's inherited genes (default `DEFAULT_TOPOLOGY_DRIFT` = `0.1`;
+    /// DRIFT on a crossover child's inherited genes (default `DEFAULT_TOPOLOGY_DRIFT`;
     /// `0.0` = exact inheritance).
     pub fn set_topology_drift(mut self, p: f32) -> Self {
         self.cfg.topology.drift_prob = if p.is_finite() {

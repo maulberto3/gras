@@ -28,8 +28,9 @@ const DEFAULT_MAX_STEPS: Option<usize> = Some(10);
 /// `0.0` turns it off per run.
 const DEFAULT_DROPOUT_PROB: f32 = 0.25;
 
-/// Drift on a crossover child's inherited genes (`DEFAULT_TOPOLOGY_DRIFT`).
-const DEFAULT_DRIFT_PROB: f32 = 0.1;
+/// Drift on a crossover child's inherited genes (`DEFAULT_TOPOLOGY_DRIFT`). Read
+/// from the crate, not copied, so a retune cannot leave Python on the old value.
+const DEFAULT_DRIFT_PROB: f32 = gras::engine::config::DEFAULT_TOPOLOGY_DRIFT;
 
 /// The share of a SINGLE-POOL dataset held out for eval, mirrored from the crate's `DEFAULT_EVAL_SHARE` (0.2 = 80/20).
 const DEFAULT_EVAL_SHARE: f32 = 0.2;

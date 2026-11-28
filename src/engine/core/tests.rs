@@ -5602,7 +5602,7 @@ fn semantic_and_genotype_rows_name_every_unreported_knob() {
 
     // The genotype card: the recurrence gene is per-net, but the SEED value is a run knob.
     let genotype = genotype_rows(&default);
-    assert_eq!(row(&genotype, "recur"), "off (initial gene)");
+    assert_eq!(row(&genotype, "recur"), "on (initial gene)");
     assert!(row(&genotype, "input_reach").contains("per-net draw"));
     assert_eq!(
         row(&genotype, "unique_source_per_target"),
@@ -5613,6 +5613,6 @@ fn semantic_and_genotype_rows_name_every_unreported_knob() {
             .to_string()
     );
     let mut seeded = RaceConfig::default();
-    seeded.topology.options.recur = true;
-    assert_eq!(row(&genotype_rows(&seeded), "recur"), "on (initial gene)");
+    seeded.topology.options.recur = false;
+    assert_eq!(row(&genotype_rows(&seeded), "recur"), "off (initial gene)");
 }

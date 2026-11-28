@@ -42,7 +42,7 @@ pub const CHECKPOINT_EVERY: usize = 50;
 #[derive(Args, Debug)]
 pub struct EngineArgs {
     // ── Run ──────────────────────────────────────────────────────────────────
-    /// Live networks in the race (default: the `POP` const).
+    /// Live networks in the race.
     #[arg(long, value_name = "N", default_value_t = POP, help_heading = "Run")]
     pub pop: usize,
 
@@ -50,7 +50,7 @@ pub struct EngineArgs {
     #[arg(long, value_name = "N", default_value_t = RACE_STEPS, help_heading = "Run")]
     pub max_steps: usize,
 
-    /// Where a NEW run writes (default: `results/<timestamp>`). Output only —
+    /// Where a NEW run writes [default: `results/<timestamp>`]. Output only —
     /// continuing an existing run is `--resume`.
     #[arg(long, value_name = "DIR", help_heading = "Run")]
     pub run_dir: Option<PathBuf>,
@@ -59,7 +59,7 @@ pub struct EngineArgs {
     #[arg(long, value_name = "DIR", help_heading = "Run")]
     pub resume: Option<PathBuf>,
 
-    /// Log level (default: the `LOG_LEVEL` const). `none`/`summ`/`minimal` pick
+    /// Log level. `none`/`summ`/`minimal` pick
     /// the shape; `debug`/`trace` add the engine's per-roll detail.
     #[arg(
         long,
@@ -211,7 +211,7 @@ pub struct EngineArgs {
     )]
     pub smoothing_window: usize,
 
-    /// Averaging family: `arithmetic`, `signed_log` (spike-damped) or `median` — the default, where no single reading moves it.
+    /// Averaging family: `arithmetic`, `signed_log` (spike-damped) or `median` — where no single reading moves it.
     #[arg(
         long,
         value_name = "FAMILY",
@@ -230,7 +230,7 @@ pub struct EngineArgs {
     )]
     pub crossover_turnover: f32,
 
-    /// Parent selection for the crossover draw: `roulette` (the default — fitness-proportionate,
+    /// Parent selection for the crossover draw: `roulette` (fitness-proportionate,
     /// so the fitter a net the likelier it is drawn, with nothing fixed), `tournament`, or
     /// `elite` (deterministic best fitness, ties to the most-updated net).
     #[arg(
@@ -379,7 +379,7 @@ pub struct EngineArgs {
     pub activation_pool: Vec<String>,
 
     /// Standardize-op pool: `identity`, `layernorm`, `rmsnorm`, `instancenorm`, `groupnorm`;
-    /// empty = the full default pool. (`instance_norm` / `group_norm` / `rms_norm` are
+    /// empty = the full built-in pool. (`instance_norm` / `group_norm` / `rms_norm` are
     /// accepted spellings of the same ops.)
     #[arg(
         long,
@@ -469,7 +469,7 @@ pub struct EngineArgs {
     )]
     pub save_optim: bool,
 
-    /// Also write every live net's weights at the terminal stop. OFF by default: the stop is the
+    /// Also write every live net's weights at the terminal stop. The stop is the
     /// RECORD, the checkpoint is the resume artifact — and a stop written without weights says so
     /// in `ckpt.json` (`weights: false`), so `--resume` refuses it instead of loading stale state.
     #[arg(

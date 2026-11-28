@@ -1,13 +1,25 @@
 name: CI
 
-# Every push to every branch runs the full check-and-package pipeline. A push
-# to `main` additionally DEPLOYS from the end of that same job: crates.io and
-# PyPI, both authenticated with repository secrets, both skipped when that version
-# is already published, so a main push without a version bump is a no-op, not a red
-# build. `workflow_dispatch` allows a manual re-run from the Actions tab.
+# Two jobs. `build` runs the full check-and-package pipeline on every PR into
+# `main` and on every push to `main`. `deploy` publishes to crates.io and PyPI,
+# and runs ONLY from `main` and ONLY when `build` went green — `needs:` is the
+# gate, so there is no run in which a publish races a test. Both publishes are
+# skipped when that version already exists, so a main push without a version bump
+# is a no-op, not a red build. `workflow_dispatch` allows a manual re-run from the
+# Actions tab.
+#
+# PRs are the only place branch code is checked, and that is deliberate: a PR into
+# `main` runs the pipeline on `refs/pull/<n>/merge`, which is exactly where the
+# merge is decided, so `actions/checkout` defaults to the merge RESULT rather than
+# the branch tip. A branch pushed without an open PR gets no run — opening the PR
+# starts one. Pushes to `main` are the other event and the only one that can
+# publish.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
+
+  pull_request:
+    branches: [main]
 
   workflow_dispatch:
 
@@ -16,7 +28,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  # Never cancel a `main` run halfway through a publish; PR/branch runs may be.
+  # Never cancel a `main` run halfway through a publish; PR runs may be.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
@@ -71,6 +83,12 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          # The action keys its cache on the job id by default, so without this
+          # `deploy` would compile the crate's dependencies from scratch for its
+          # `cargo publish` verify build. One shared key: `build` populates it,
+          # `deploy` reuses it.
+          shared-key: gras
 
       - name: Test (Rust)
         run: cargo test -p gras --locked
@@ -182,11 +200,83 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # ── Deploy: push to main only, and only after every check above passed ──
+  # ── Deploy: only from `main`, and only when `build` went green ─────────────
+  # Nothing in this job re-runs the checks; it trusts `needs:` for that. On a PR
+  # or branch push the job is skipped entirely, so a red X on a branch is always
+  # a check, never a publish.
+  deploy:
+    name: Deploy to crates.io + PyPI
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The sdist that was built and smoke-tested in `build`, not a rebuild: what
+      # PyPI receives is the artifact this run already proved installs.
+      - name: Download the built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: gras-engine-dist
+          path: dist
+
+      - uses: dtolnay/rust-toolchain@1.91.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The action keys its cache on the job id by default, so without this
+          # `deploy` would compile the crate's dependencies from scratch for its
+          # `cargo publish` verify build. One shared key: `build` populates it,
+          # `deploy` reuses it.
+          shared-key: gras
+
+      # `cargo publish` re-verifies by compiling the packaged crate in release
+      # mode, and gras links libtorch, so this job needs it as well. Same cache
+      # key as `build`, so it is a restore rather than a fresh 200 MB download.
+      - name: Cache libtorch (CPU)
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LIBTORCH_PATH }}
+          key: libtorch-${{ runner.os }}-${{ env.LIBTORCH_VERSION }}
+
+      - name: Install libtorch (CPU)
+        run: |
+          set -euo pipefail
+          if [ -f "$LIBTORCH_PATH/lib/libtorch_cpu.so" ]; then
+            echo "libtorch restored from cache: $LIBTORCH_PATH"
+            exit 0
+          fi
+          curl --fail --location --retry 3 --output /tmp/libtorch.zip "$LIBTORCH_URL"
+          rm -rf /tmp/libtorch-extract
+          unzip -q /tmp/libtorch.zip -d /tmp/libtorch-extract
+          mkdir -p "$(dirname "$LIBTORCH_PATH")"
+          mv /tmp/libtorch-extract/libtorch "$LIBTORCH_PATH"
+          test -f "$LIBTORCH_PATH/lib/libtorch_cpu.so"
+
+      # Both tokens are checked BEFORE either registry is touched. A crates.io
+      # upload is permanent and cannot be withdrawn, so discovering a missing PyPI
+      # token afterwards would leave the two registries on different versions with
+      # no way back. Fail fast with a readable message instead of letting the
+      # publish action report an opaque 403. The values are never printed.
+      - name: Check both publish tokens are present
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          missing=0
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::error::CARGO_REGISTRY_TOKEN is empty — add a repository secret with exactly that name."
+            missing=1
+          fi
+          if [ -z "$PYPI_API_TOKEN" ]; then
+            echo "::error::PYPI_API_TOKEN is empty — add a repository secret with exactly that name."
+            missing=1
+          fi
+          exit "$missing"
+
       # The version comes from Cargo.toml, so publishing a version that already
       # exists is skipped instead of failing the run.
       - name: Publish crate to crates.io
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
@@ -214,25 +304,12 @@ jobs:
           fi
           exit "$status"
 
-      # Fail with a readable message when the secret is missing, instead of letting
-      # the publish action report an opaque 403. The value is never printed.
-      - name: Check PyPI token is present
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          if [ -z "$PYPI_API_TOKEN" ]; then
-            echo "::error::PYPI_API_TOKEN is empty — add a repository secret with exactly that name."
-            exit 1
-          fi
-
       # PyPI accepts only manylinux/musllinux platform tags, and this wheel is a
       # deliberate plain `linux` build (pyproject `compatibility = "linux"`) so it
       # does not carry ~480 MB of libtorch. It stays a CI artifact and a smoke
       # test; the publishable artifact is the sdist, which builds against the
       # libtorch already on the user's machine.
       - name: Stage the sdist for PyPI
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           mkdir -p dist/pypi
           cp dist/*.tar.gz dist/pypi/
@@ -243,8 +320,9 @@ jobs:
       # To switch to trusted publishing instead, delete `password:` and add
       # `id-token: write` under `permissions:` (then configure the publisher on
       # PyPI: owner maulberto3, repo gras, workflow ci.yml).
-      - name: Publish wheel + sdist to PyPI
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      # Named for what it does: only the sdist is in `dist/pypi`. The wheel stays a
+      # CI artifact, because PyPI rejects its plain `linux` platform tag.
+      - name: Publish sdist to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/pypi

@@ -93,7 +93,7 @@ A vacated slot does not stay empty. There are two ways in:
 - **Crossover** draws two parents and builds a child from them. The default draw
   is fitness-proportionate roulette, so stronger nets are more likely to be
   picked but nothing is locked out. The fitter parent is the base by default,
-  and inherited genes can drift slightly (`drift_prob = 0.1`). If the two parents
+  and inherited genes can drift slightly (`drift_prob = 0.05`). If the two parents
   cannot be combined, the roll is a no-op — a failed crossover never inserts a
   random net.
 - **Mutation** inserts a fresh random immigrant, built from the configured
