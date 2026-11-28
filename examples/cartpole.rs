@@ -364,7 +364,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "P",
-        default_value_t = 0.05,
+        default_value_t = gras::engine::config::DEFAULT_TOPOLOGY_DRIFT,
         help_heading = "Search space"
     )]
     drift: f32,
@@ -381,13 +381,13 @@ struct Cli {
     /// Recurrence: every hidden node whose input width equals its output width feeds its
     /// pre-activation back through its OWN layer once — the same weights, twice. CartPole nets
     /// are 4 → 2, so only the hidden nodes can loop; a crossover child can drift the gene either
-    /// way. Off by default, matching the crate's own default.
+    /// way.
     #[arg(
         long,
         value_name = "BOOL",
         num_args = 0..=1,
         default_missing_value = "true",
-        default_value_t = false,
+        default_value_t = true,
         help_heading = "Search space"
     )]
     recur: bool,
@@ -402,7 +402,7 @@ struct Cli {
     )]
     obs_memory: String,
 
-    /// EMA β for `--obs-memory ema` (default 0.9). Clamped to `0.0 …= 1.0`.
+    /// EMA β for `--obs-memory ema`. Clamped to `0.0 …= 1.0`.
     #[arg(
         long,
         value_name = "F32",
@@ -411,7 +411,7 @@ struct Cli {
     )]
     obs_memory_beta: f32,
 
-    /// Exam axis: `true` (default) draws fresh shared starts every CLOCK, `false` restores the ERA exam.
+    /// Exam axis: `true` draws fresh shared starts every CLOCK, `false` restores the ERA exam.
     #[arg(
         long,
         value_name = "BOOL",
@@ -436,7 +436,7 @@ struct Cli {
     #[arg(long, value_name = "GAMMA", default_value_t = DISCOUNT, help_heading = "Policy (RL)")]
     discount: f32,
 
-    /// TRAIN arm: `argmax` (default) or `softmax` sampling at T from the episode's own seeded generator.
+    /// TRAIN arm: `argmax` or `softmax` sampling at T from the episode's own seeded generator.
     #[arg(
         long,
         value_name = "RULE",
@@ -456,8 +456,8 @@ struct Cli {
     )]
     eval_action_rule: String,
 
-    /// Temperature T for the softmax arm — SHARED by `--action-rule` and `--eval-action-rule`
-    /// (example default 1.0): smaller sharpens toward argmax, larger flattens the policy.
+    /// Temperature T for the softmax arm — SHARED by `--action-rule` and `--eval-action-rule`:
+    /// smaller sharpens toward argmax, larger flattens the policy.
     #[arg(
         long,
         value_name = "T",

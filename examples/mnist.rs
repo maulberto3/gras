@@ -426,7 +426,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "P",
-        default_value_t = 0.1,
+        default_value_t = gras::engine::config::DEFAULT_TOPOLOGY_DRIFT,
         help_heading = "Search space"
     )]
     drift: f32,
