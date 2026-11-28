@@ -103,21 +103,47 @@ import gymnasium as gym
 gras.RaceEngine.gym(gym.make("CartPole-v1"), cfg, lr=1e-2, seed=42).run()
 ```
 
-`task=` presets the loss; everything else about the trainer is chosen by name:
+`task=` presets the loss and the rest of the recipe is chosen by name, while
+`RaceConfig` takes the search space. Both tables below are read from
+`gras.menus()` in the build you installed, so a name this page shows is a name
+that engine accepts:
 
-| kwarg | choices |
+<!-- gen:py-menus -->
+**`RaceConfig(...)` knobs**
+
+| kwarg | accepted strings |
 |---|---|
-| `loss=` | 9 (`cross_entropy`, `mse`, `smooth_l1`, `focal(2)`, `kl_div`, `poisson_nll`, …) |
-| `optimizer=` | 7 (`adam`, `adamw`, `sgd`, `rmsprop`, `adagrad`, `nadam`, `radam`) |
-| `lr_schedule=` | 8 (`constant`, `cosine`, `onecycle`, `multistep`, …) |
-| `metrics=` | 14 informative columns (`r2`, `mape`, `auroc`, `top_k_accuracy(3)`, …) |
-| `fitness=` | the same 14 scorers, each with the direction that makes ranking correct |
+| `activation_pool` | `identity`, `relu`, `gelu`, `silu`, `selu`, `tanh`, `sigmoid`, `mish`, `leaky_relu`, `elu`, `gelu_tanh`, `softplus`, `hardswish`, `hardsigmoid`, `sin`, `cos`, `softmax`, `log_softmax` |
+| `combine_op_pool` | `add`, `mean`, `max`, `min`, `mul`, `sub`, `div` |
+| `crossover_cull_policy` | `lowest_fitness`, `random`, `highest_ticket_chance`, `lowest_fitness_most_updates` |
+| `crossover_ops_pool` | `one_point`, `uniform` |
+| `crossover_selection` | `roulette`, `tournament` |
+| `feature_split` | `full`, `random`, `exclusive`, `chunks` |
+| `log_level` | `none`, `summ`, `minimal`, `debug`, `trace` |
+| `mutation_cull_policy` | `lowest_fitness`, `random`, `highest_ticket_chance`, `lowest_fitness_most_updates` |
+| `standardize_op_pool` | `identity`, `layernorm`, `rmsnorm`, `instancenorm`, `groupnorm` |
+| `train_ticket` | `most_fit`, `most_fit_fewest_updates`, `most_fit_most_updates`, `least_fit_fewest_updates`, `least_fit_most_updates`, `least_fit` |
 
-`gras.menus()` returns every kwarg and every name it accepts in one dict;
-`gras.losses()`, `gras.metrics()`, `gras.optimizers()`, `gras.lr_schedules()` and
+**Trainer and RL menus** — read from the same dict, keyed as `menus()` keys them:
+
+| menu entry | accepted strings |
+|---|---|
+| `algo` | `reinforce` |
+| `fitness` | `cross_entropy`, `accuracy`, `balanced_accuracy`, `top_k_accuracy`, `auroc`, `f1`, `precision`, `recall`, `mse`, `mae`, `rmse`, `mape`, `r2`, `explained_variance` |
+| `loss` | `cross_entropy`, `label_smoothing_ce`, `mse`, `l1`, `smooth_l1`, `bce_with_logits`, `focal`, `kl_div`, `poisson_nll` |
+| `lr_schedule` | `constant`, `step_decay`, `exponential`, `multistep`, `cosine`, `onecycle`, `cyclic`, `warmup` |
+| `metric` | `accuracy`, `balanced_accuracy`, `top_k_accuracy`, `auroc`, `f1`, `precision`, `recall`, `cross_entropy`, `mse`, `mae`, `rmse`, `mape`, `r2`, `explained_variance` |
+| `optimizer` | `adam`, `adamw`, `sgd`, `rmsprop`, `adagrad`, `nadam`, `radam` |
+| `task` | `classification`, `regression` |
+<!-- /gen:py-menus -->
+
+Two entries are not the keyword literally: `metric` is passed as `metrics=[…]`
+(plural, a list of informative columns), and `algo=` belongs to
+`RaceEngine.gym(...)` alone — `from_arrays()` and a plain `RaceEngine(...)` have
+no algorithm to pick. `gras.losses()`, `gras.metrics()`, `gras.optimizers()` and
 the rest list one concept at a time, and `gras.defaults()` is every numeric
-default a fresh `RaceConfig()` holds. Unknown names are refused before the first
-step, with the valid set in the message.
+default a fresh `RaceConfig()` holds. An unknown name is refused when the engine
+is built — before the first step — with the valid set in the message.
 
 ## Determinism is the product
 

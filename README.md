@@ -54,6 +54,10 @@ A later batch scoring 0.95 would pull a plain mean upward. The median barely
 moves, so a net cannot buy its place with one good draw. Prefer a mean anyway?
 `arithmetic` and `signed_log` are one setter away (`set_fitness_mean_type`).
 
+These five readings are rounded on purpose — they make the median argument land
+in one glance. The tables that *are* measurements say so, and are generated
+from a real run (Layer 2 and Layer 6).
+
 That is the whole ranking story: **one number per net, built from its own recent
 readings.** Everything later reads this same number.
 
@@ -66,12 +70,16 @@ they share the schedule, not the parameters.
 
 Take four of them mid-run, each with its own five-reading window:
 
+<!-- gen:leaders -->
+_Measured on `data/blobs` — seed 42, 10 nets over 10 clocks. Fitness is `cross_entropy` and lower is better, so rank 1 holds the smallest centre. `python python/gen_readme.py` regenerates this table._
+
 | net | window centre | rank |
 |---|---:|---:|
-| A | 0.71 | 1 |
-| B | 0.66 | 2 |
-| C | 0.58 | 3 |
-| D | 0.49 | 4 |
+| A | 0.5358 | 1 |
+| B | 0.7008 | 2 |
+| C | 0.7794 | 3 |
+| D | 0.7844 | 4 |
+<!-- /gen:leaders -->
 
 Ten nets means ten of these numbers, recomputed as readings arrive. Nothing is
 averaged across nets, and no net is compared on a batch another net did not see.
@@ -143,6 +151,18 @@ schedule. At the end the directory holds the whole story: `engine.json` (seed,
 config, trainer recipe), `history.csv` (every measured clock), `nets/<hash>.json`
 (the blueprints), `final-field.csv` (the stopping table) and `champions.json`
 (the ranking the next run can inherit).
+
+<!-- gen:artifacts -->
+_From the same run as the table above: 48 rows over 10 clocks._
+
+| artifact | what it holds | this run |
+|---|---|---:|
+| `engine.json` | seed, config, trainer recipe | seed 42, 10 clocks |
+| `history.csv` | one row per live net per clock | 48 rows |
+| `nets/<hash>.json` | the blueprints | 28 files |
+| `final-field.csv` | the stopping table | 10 rows, top `F = 0.5358` |
+| `champions.json` | the ranking the next run can inherit | 1 |
+<!-- /gen:artifacts -->
 
 The engine's own default budget is 10 clocks: enough to watch the loop turn,
 not enough to search. The examples set their own, much larger budgets.
@@ -225,8 +245,12 @@ source env_setup.sh         # CPU
 source env_setup.sh cuda    # CUDA: skips directories without libtorch_cuda.so
 ```
 
+
 ## Get started
 
+- **Python.** `pip install gras-engine` — this same engine, compiled as a CPython
+  extension. It installs from source and has its own requirements, so it has its
+  own README: [`python/README.md`](python/README.md).
 - Examples: `examples/mnist.rs` (tabular) and `examples/cartpole.rs` (RL) — each
   is self-contained, with `--help` describing its flags.
 - API docs: **https://docs.rs/gras** · repository:
