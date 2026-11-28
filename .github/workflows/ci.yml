@@ -1,25 +1,22 @@
 name: CI
 
-# Two jobs. `build` runs the full check-and-package pipeline on every push to
-# every branch and on every PR into `main`. `deploy` publishes to crates.io and
-# PyPI, and runs ONLY from `main` and ONLY when `build` went green — `needs:` is
-# the gate, so there is no run in which a publish races a test. Both publishes are
+# Two jobs. `build` runs the full check-and-package pipeline on every PR into
+# `main` and on every push to `main`. `deploy` publishes to crates.io and PyPI,
+# and runs ONLY from `main` and ONLY when `build` went green — `needs:` is the
+# gate, so there is no run in which a publish races a test. Both publishes are
 # skipped when that version already exists, so a main push without a version bump
 # is a no-op, not a red build. `workflow_dispatch` allows a manual re-run from the
 # Actions tab.
 #
-# A PR into `main` runs the same pipeline, because that is where the merge is
-# decided. GitHub materialises `refs/pull/<n>/merge` for the event and
-# `actions/checkout` defaults to it, so the PR run checks the merge RESULT rather
-# than the branch tip. Nothing publishes from here: every deploy step requires
-# `github.event_name == 'push'` and `refs/heads/main`.
-#
-# A PR commit therefore runs twice — once for the branch push, once for the PR.
-# If that is too many minutes, narrow `push` to `[main]` and let PR runs carry
-# the branches.
+# PRs are the only place branch code is checked, and that is deliberate: a PR into
+# `main` runs the pipeline on `refs/pull/<n>/merge`, which is exactly where the
+# merge is decided, so `actions/checkout` defaults to the merge RESULT rather than
+# the branch tip. A branch pushed without an open PR gets no run — opening the PR
+# starts one. Pushes to `main` are the other event and the only one that can
+# publish.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
 
   pull_request:
     branches: [main]
@@ -31,7 +28,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  # Never cancel a `main` run halfway through a publish; PR/branch runs may be.
+  # Never cancel a `main` run halfway through a publish; PR runs may be.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
