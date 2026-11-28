@@ -6,13 +6,13 @@ resolver = "2"
 
 [package]
 name = "gras"
-version = "2.2.1"
+version = "2.3.0"
 edition = "2024"
 description = "Neuroevolutionary architecture search: evolve the graph while its weights train, in Rust"
 license = "MIT"
 readme = "README.md"
 rust-version = "1.91"
-keywords = ["neural-network", "genetic-algorithm", "neural-search", "machine-learning", "evolutionary"]
+keywords = ["neural-network", "neuroevolution", "neural-search", "machine-learning", "evolutionary"]
 categories = ["algorithms", "artificial-intelligence", "mathematics"]
 homepage = "https://github.com/maulberto3/gras"
 repository = "https://github.com/maulberto3/gras"

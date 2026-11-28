@@ -7,7 +7,7 @@ name = "gras-engine"
 # gras-py/Cargo.toml, which is also what `gras.__version__` reports
 # (`env!("CARGO_PKG_VERSION")`). Bump one file, not two.
 dynamic = ["version"]
-description = "Neural architecture search by genetic programming: a step-race that evolves, trains and ranks flodl networks"
+description = "Evolutionary neural architecture search: a step-race that evolves, trains and ranks flodl networks"
 # The Python package has its own README, which is what PyPI renders; the root
 # README is the Rust crate's (and the crate's own `readme` is that one).
 readme = "python/README.md"
@@ -19,7 +19,7 @@ license = { text = "MIT" }
 keywords = [
     "neural-architecture-search",
     "evolution",
-    "genetic-programming",
+    "neuroevolution",
     "automl",
     "deep-learning",
     "libtorch",
