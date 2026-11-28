@@ -59,8 +59,8 @@ pub struct TopologyOptions {
     /// a net whose input width also equals its output width sweeps the whole graph twice. The
     /// build gates each loop on the node's dims, so a `784 → 10` net still loops its `64 → 64`
     /// hidden nodes; the gene is carried in the blueprint so a newborn inherits it, a crossover
-    /// child can drift it, and a replay rebuilds the same net. `false` (the default) is the
-    /// ordinary single pass.
+    /// child can drift it, and a replay rebuilds the same net. `true` (the default) is the loop;
+    /// `false` is the ordinary single pass.
     #[serde(default)]
     pub recur: bool,
     /// Dropout probability the engine used when building this topology's network —
@@ -243,9 +243,9 @@ impl Default for TopologyOptions {
             output_dim: None,
             // `0.25` — the cartpole reference's dropout, promoted to the engine default.
             dropout_prob: 0.25,
-            // Opt-in: the loop changes what `forward` means, so nothing turns it on by
-            // accident (a run asks for it, or drift gives it to a crossover child).
-            recur: false,
+            // On by default: the loop shares one set of weights, so a `64 → 64` hidden node
+            // buys a second step for free — and drift can hand the gene to either allele.
+            recur: true,
             input_reach: 1.0,
             min_input_reach: 1.0,
             max_input_reach: 1.0,
@@ -1780,7 +1780,7 @@ pub const DEFAULT_HIDDEN_POOL: std::ops::RangeInclusive<usize> = 16..=64;
 /// a mask bit flips; a hidden node's activation / combine / standardize / width is re-drawn; a port
 /// activation moves; the wiring gene (`input_reach`) is re-drawn and its wires re-derived; or the
 /// dropout rate is re-drawn under the run's cap.
-pub const DEFAULT_TOPOLOGY_DRIFT: f32 = 0.1;
+pub const DEFAULT_TOPOLOGY_DRIFT: f32 = 0.05;
 
 /// Parse a recorded (or user-given) feature-split spelling: `"random"`, `"exclusive"`,
 /// `"chunks"`, `"crossover"` (with `"inherited"` kept for old records), or the `"split_*"` wire
