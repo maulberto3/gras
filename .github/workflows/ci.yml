@@ -253,6 +253,27 @@ jobs:
           mv /tmp/libtorch-extract/libtorch "$LIBTORCH_PATH"
           test -f "$LIBTORCH_PATH/lib/libtorch_cpu.so"
 
+      # Both tokens are checked BEFORE either registry is touched. A crates.io
+      # upload is permanent and cannot be withdrawn, so discovering a missing PyPI
+      # token afterwards would leave the two registries on different versions with
+      # no way back. Fail fast with a readable message instead of letting the
+      # publish action report an opaque 403. The values are never printed.
+      - name: Check both publish tokens are present
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          missing=0
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::error::CARGO_REGISTRY_TOKEN is empty — add a repository secret with exactly that name."
+            missing=1
+          fi
+          if [ -z "$PYPI_API_TOKEN" ]; then
+            echo "::error::PYPI_API_TOKEN is empty — add a repository secret with exactly that name."
+            missing=1
+          fi
+          exit "$missing"
+
       # The version comes from Cargo.toml, so publishing a version that already
       # exists is skipped instead of failing the run.
       - name: Publish crate to crates.io
@@ -283,17 +304,6 @@ jobs:
           fi
           exit "$status"
 
-      # Fail with a readable message when the secret is missing, instead of letting
-      # the publish action report an opaque 403. The value is never printed.
-      - name: Check PyPI token is present
-        env:
-          PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          if [ -z "$PYPI_API_TOKEN" ]; then
-            echo "::error::PYPI_API_TOKEN is empty — add a repository secret with exactly that name."
-            exit 1
-          fi
-
       # PyPI accepts only manylinux/musllinux platform tags, and this wheel is a
       # deliberate plain `linux` build (pyproject `compatibility = "linux"`) so it
       # does not carry ~480 MB of libtorch. It stays a CI artifact and a smoke
@@ -310,7 +320,9 @@ jobs:
       # To switch to trusted publishing instead, delete `password:` and add
       # `id-token: write` under `permissions:` (then configure the publisher on
       # PyPI: owner maulberto3, repo gras, workflow ci.yml).
-      - name: Publish wheel + sdist to PyPI
+      # Named for what it does: only the sdist is in `dist/pypi`. The wheel stays a
+      # CI artifact, because PyPI rejects its plain `linux` platform tag.
+      - name: Publish sdist to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/pypi
