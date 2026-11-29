@@ -184,13 +184,10 @@ jobs:
           print("wrote", sorted(p.name for p in data.iterdir()))
           PY
 
-      # The README's measured tables are generated, not typed. Regenerating them
-      # from the fixtures above and failing on drift is what keeps a stale table
-      # from claiming to be a measurement: a behavior change edits the README in
-      # the same run, where the reviewer sees it.
-      - name: Check the generated README tables
-        run: /tmp/smoke/bin/python python/gen_readme.py --check
-
+      # The README tables that come from outside the file are checked by the test
+      # suite below, not by a step of their own: `python/tests/test_readme_tables.py`
+      # compares the crate README against the tour notebook's recorded run and the
+      # binding's menu table against the wheel this run just built.
       - name: Test the Python bindings
         run: |
           set -euo pipefail
