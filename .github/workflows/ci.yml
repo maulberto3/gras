@@ -184,21 +184,10 @@ jobs:
           print("wrote", sorted(p.name for p in data.iterdir()))
           PY
 
-      # The README's measured tables are generated, not typed. Regenerating them
-      # from the fixtures above and failing on drift is what keeps a stale table
-      # from claiming to be a measurement: a behavior change edits the README in
-      # the same run, where the reviewer sees it.
-      #
-      # `-P` is load-bearing. Running a script by path puts that script's own
-      # directory first on `sys.path`, and this one sits next to `python/gras/`,
-      # so without `-P` the `import gras` inside it lands on the checkout's
-      # package — which has no built `_core` on a fresh runner — instead of the
-      # wheel this run just built, and dies with
-      # `ModuleNotFoundError: No module named 'gras._core'`. Locally the same
-      # command passes because `.venv` has an in-place build, so only CI sees it.
-      - name: Check the generated README tables
-        run: /tmp/smoke/bin/python -P python/gen_readme.py --check
-
+      # The README tables that come from outside the file are checked by the test
+      # suite below, not by a step of their own: `python/tests/test_readme_tables.py`
+      # compares the crate README against the tour notebook's recorded run and the
+      # binding's menu table against the wheel this run just built.
       - name: Test the Python bindings
         run: |
           set -euo pipefail
