@@ -55,8 +55,8 @@ moves, so a net cannot buy its place with one good draw. Prefer a mean anyway?
 `arithmetic` and `signed_log` are one setter away (`set_fitness_mean_type`).
 
 These five readings are rounded on purpose — they make the median argument land
-in one glance. The tables that *are* measurements say so, and are generated
-from a real run (Layer 2 and Layer 6).
+in one glance. The tables that *are* measurements say so, and are copied from a
+recorded run in the tour notebook (Layer 2 and Layer 6).
 
 That is the whole ranking story: **one number per net, built from its own recent
 readings.** Everything later reads this same number.
@@ -70,16 +70,16 @@ they share the schedule, not the parameters.
 
 Take four of them mid-run, each with its own five-reading window:
 
-<!-- gen:leaders -->
-_Measured on `data/blobs` — seed 42, 10 nets over 10 clocks. Fitness is `cross_entropy` and lower is better, so rank 1 holds the smallest centre. `python python/gen_readme.py` regenerates this table._
+_Measured in the tour notebook (`python/notebooks/python_bindings_tour.ipynb`), from its
+MNIST run: seed 13827759280116606227, 10 nets over 10 clocks. Fitness is `accuracy` and
+higher is better, so rank 1 holds the largest centre._
 
 | net | window centre | rank |
 |---|---:|---:|
-| A | 0.5358 | 1 |
-| B | 0.7008 | 2 |
-| C | 0.7794 | 3 |
-| D | 0.7844 | 4 |
-<!-- /gen:leaders -->
+| A | 0.3594 | 1 |
+| B | 0.2500 | 2 |
+| C | 0.2188 | 3 |
+| D | 0.1719 | 4 |
 
 Ten nets means ten of these numbers, recomputed as readings arrive. Nothing is
 averaged across nets, and no net is compared on a batch another net did not see.
@@ -152,17 +152,15 @@ config, trainer recipe), `history.csv` (every measured clock), `nets/<hash>.json
 (the blueprints), `final-field.csv` (the stopping table) and `champions.json`
 (the ranking the next run can inherit).
 
-<!-- gen:artifacts -->
-_From the same run as the table above: 48 rows over 10 clocks._
+_From the same run as the table above: 53 rows over 10 clocks._
 
 | artifact | what it holds | this run |
 |---|---|---:|
-| `engine.json` | seed, config, trainer recipe | seed 42, 10 clocks |
-| `history.csv` | one row per live net per clock | 48 rows |
-| `nets/<hash>.json` | the blueprints | 28 files |
-| `final-field.csv` | the stopping table | 10 rows, top `F = 0.5358` |
+| `engine.json` | seed, config, trainer recipe | seed 13827759280116606227, 10 clocks |
+| `history.csv` | one row per live net per clock | 53 rows |
+| `nets/<hash>.json` | the blueprints | 10 files |
+| `final-field.csv` | the stopping table | 10 rows — 8 ranked, 2 unmeasured; top `F = 0.3594` |
 | `champions.json` | the ranking the next run can inherit | 1 |
-<!-- /gen:artifacts -->
 
 The engine's own default budget is 10 clocks: enough to watch the loop turn,
 not enough to search. The examples set their own, much larger budgets.
