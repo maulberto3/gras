@@ -70,9 +70,10 @@ they share the schedule, not the parameters.
 
 Take four of them mid-run, each with its own five-reading window:
 
-_Measured in the tour notebook (`python/notebooks/python_bindings_tour.ipynb`), from its
-MNIST run: seed 13827759280116606227, 10 nets over 10 clocks. Fitness is `accuracy` and
-higher is better, so rank 1 holds the largest centre._
+<!-- gen:leaders -->
+_Measured in the tour notebook (`python/notebooks/python_bindings_tour.ipynb`): seed
+13827759280116606227, 10 nets over 10 clocks. Fitness is `accuracy` and higher is
+better, so rank 1 holds the largest centre._
 
 | net | window centre | rank |
 |---|---:|---:|
@@ -80,6 +81,7 @@ higher is better, so rank 1 holds the largest centre._
 | B | 0.2500 | 2 |
 | C | 0.2188 | 3 |
 | D | 0.1719 | 4 |
+<!-- /gen:leaders -->
 
 Ten nets means ten of these numbers, recomputed as readings arrive. Nothing is
 averaged across nets, and no net is compared on a batch another net did not see.
@@ -152,6 +154,7 @@ config, trainer recipe), `history.csv` (every measured clock), `nets/<hash>.json
 (the blueprints), `final-field.csv` (the stopping table) and `champions.json`
 (the ranking the next run can inherit).
 
+<!-- gen:artifacts -->
 _From the same run as the table above: 53 rows over 10 clocks._
 
 | artifact | what it holds | this run |
@@ -161,6 +164,7 @@ _From the same run as the table above: 53 rows over 10 clocks._
 | `nets/<hash>.json` | the blueprints | 10 files |
 | `final-field.csv` | the stopping table | 10 rows — 8 ranked, 2 unmeasured; top `F = 0.3594` |
 | `champions.json` | the ranking the next run can inherit | 1 |
+<!-- /gen:artifacts -->
 
 The engine's own default budget is 10 clocks: enough to watch the loop turn,
 not enough to search. The examples set their own, much larger budgets.

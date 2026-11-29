@@ -88,8 +88,11 @@ py: cove pymod ## rebuild the editable Python extension into .venv (maturin deve
 # The notebook is committed WITH its outputs: execute every code cell in a fresh
 # namespace (reverse order, per AGENTS.md rule 18) and rewrite the stored outputs
 # with the extension `py` just built. A failing cell aborts without writing.
-notebook: py ## execute the tour's code cells and refresh its stored outputs
+# The crate README's measured tables are then refreshed FROM those outputs, so the
+# numbers and the notebook a reader can rerun cannot disagree.
+notebook: py ## execute the tour's code cells and refresh its outputs + README tables
 	$(ENV) .venv/bin/python python/run_notebook.py
+	$(ENV) .venv/bin/python python/readme_tables.py
 
 ################################################################################
 # 🚦 CI rehearsal (mirrors .github/workflows/ci.yml)
