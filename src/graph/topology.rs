@@ -1753,11 +1753,7 @@ impl Topology {
         let max_h = opts.max_hidden_num_nodes.max(min_h);
         let len_b = (hb.len() - pivot_b).min(max_h.saturating_sub(pivot_a));
         let len_a = (ha.len() - pivot_a).min(max_h.saturating_sub(pivot_b));
-        if len_b == 0
-            || len_a == 0
-            || pivot_a + len_b < min_h
-            || pivot_b + len_a < min_h
-        {
+        if len_b == 0 || len_a == 0 || pivot_a + len_b < min_h || pivot_b + len_a < min_h {
             debug!(
                 "cx_one_point_tail: pivot hidden[{}] <-> hidden[{}] falls outside {}..={}, declining",
                 pivot_a, pivot_b, min_h, max_h
@@ -3161,8 +3157,12 @@ mod finalize_order_tests {
             topology_seed: seed as usize,
             ..base.clone()
         };
-        let hidden =
-            |t: &Topology| t.nodes.iter().filter(|n| n.kind == NodeKind::Hidden).count();
+        let hidden = |t: &Topology| {
+            t.nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Hidden)
+                .count()
+        };
         let mut fired = 0usize;
         for seed in 1..=40u64 {
             let mut a = Topology::new(seed as usize * 2, Some(opts(seed * 2)));
@@ -3191,7 +3191,11 @@ mod finalize_order_tests {
                     "both children stay under the cap: {after_a}, {after_b}"
                 );
                 assert_eq!(rep.moved.len(), after_a, "one slot per hidden node of `a`");
-                assert_eq!(rep.moved_b.len(), after_b, "one slot per hidden node of `b`");
+                assert_eq!(
+                    rep.moved_b.len(),
+                    after_b,
+                    "one slot per hidden node of `b`"
+                );
                 assert_eq!(rep.label(), format!("{}/{}", rep.swaps, after_a));
                 assert_eq!(
                     rep.moved.iter().flatten().count(),

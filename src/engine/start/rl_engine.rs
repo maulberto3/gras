@@ -114,6 +114,19 @@ impl RlEngine {
             ..header.clone()
         };
         assert_trainer_blob_matches(&header.trainer, &trainer, "resume_rl")?;
+        // Precision guard: the recorded width is part of the NUMBERS, so a resume
+        // cannot silently rebuild an f32 population over bf16 weights (or the reverse).
+        let recorded_precision =
+            crate::engine::config::Precision::parse(&header.config.precision).unwrap_or_default();
+        if config.precision != recorded_precision {
+            return Err(crate::utils::error::EngineError::InvalidOptions(format!(
+                "resume_rl: {} was recorded at precision `{}` but this resume asks for `{}` — pass the run's precision, or start a fresh race",
+                run_dir.display(),
+                recorded_precision.label(),
+                config.precision.label()
+            ))
+            .into());
+        }
         // Same pool-name guard as the tabular flavor: the recorded search space
         // replayed, so an entry this build cannot read is refused by name.
         config

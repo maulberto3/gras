@@ -483,7 +483,11 @@ impl CoreEngine {
         _clock: usize,
     ) -> Result<crate::engine::breed::child::RaceChild> {
         let topo = state.topology()?;
-        let mut net = crate::graph::network::Network::build(&topo, self.config.device())?;
+        let mut net = crate::graph::network::Network::build_with_dtype(
+            &topo,
+            self.config.device(),
+            self.config.dtype(),
+        )?;
         let nets = self.run_dir.join("nets");
         let weights = nets.join(format!("{}.safetensors", state.hash));
         crate::utils::safetensors::load_safetensors(&mut net, &weights).map_err(|e| {

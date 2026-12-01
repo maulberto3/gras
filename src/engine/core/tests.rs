@@ -678,17 +678,16 @@ fn precision_bf16_reaches_nets_weights_and_resume() {
         c
     };
 
-    let mut engine = crate::engine::TabularEngine::from_spec(
-        crate::engine::start::run_spec::RunSpec::tabular(
+    let mut engine =
+        crate::engine::TabularEngine::from_spec(crate::engine::start::run_spec::RunSpec::tabular(
             data_dir.clone(),
             mk_config(),
             fitness(),
             crate::trainer::TabularTrainer::new(loss_fn()),
             Some(42),
             Some(dir.clone()),
-        ),
-    )
-    .unwrap();
+        ))
+        .unwrap();
     engine
         .seed_population_internal(vec![tiny_topology(7)], None)
         .unwrap();
@@ -703,8 +702,14 @@ fn precision_bf16_reaches_nets_weights_and_resume() {
     {
         let state = engine.state.net(&hash).unwrap();
         let m = state.last_metrics.as_ref().unwrap();
-        assert!(m.train_loss.is_finite(), "loss must stay a finite f32: {m:?}");
-        assert!(m.fitness.is_finite(), "fitness must stay a finite f32: {m:?}");
+        assert!(
+            m.train_loss.is_finite(),
+            "loss must stay a finite f32: {m:?}"
+        );
+        assert!(
+            m.fitness.is_finite(),
+            "fitness must stay a finite f32: {m:?}"
+        );
     }
 
     // 3. The weights go to disk at the run's width — this used to panic in the
@@ -783,7 +788,10 @@ fn precision_reads_a_legacy_header_as_f32() {
 
     let recorded: crate::state::ConfigSnapshot =
         serde_json::from_str(r#"{"precision":"bf16"}"#).unwrap();
-    assert_eq!(RaceConfig::from_snapshot(&recorded).precision, Precision::Bf16);
+    assert_eq!(
+        RaceConfig::from_snapshot(&recorded).precision,
+        Precision::Bf16
+    );
 
     // Round-trip: what a bf16 run writes is what reads back.
     let mut cfg = RaceConfig::defaults();

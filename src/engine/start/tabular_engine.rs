@@ -110,6 +110,19 @@ impl TabularEngine {
             }
         }
         assert_trainer_blob_matches(&header.trainer, &trainer, "resume")?;
+        // Precision guard: the recorded width is part of the NUMBERS, so a resume
+        // cannot silently rebuild an f32 population over bf16 weights (or the reverse).
+        let recorded_precision =
+            crate::engine::config::Precision::parse(&header.config.precision).unwrap_or_default();
+        if config.precision != recorded_precision {
+            return Err(crate::utils::error::EngineError::InvalidOptions(format!(
+                "resume: {} was recorded at precision `{}` but this resume asks for `{}` — pass the run's precision, or start a fresh race",
+                run_dir.display(),
+                recorded_precision.label(),
+                config.precision.label()
+            ))
+            .into());
+        }
         // The SEARCH SPACE a resume inherits (header pools, or the caller's on the explicit path)
         // is checked by name like a fresh run — a header written by an older build with a pool
         config

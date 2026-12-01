@@ -78,9 +78,9 @@ better, so rank 1 holds the largest centre._
 | net | window centre | rank |
 |---|---:|---:|
 | A | 0.3594 | 1 |
-| B | 0.2500 | 2 |
-| C | 0.2188 | 3 |
-| D | 0.1719 | 4 |
+| B | 0.2812 | 2 |
+| C | 0.2031 | 3 |
+| D | 0.1875 | 4 |
 <!-- /gen:leaders -->
 
 Ten nets means ten of these numbers, recomputed as readings arrive. Nothing is
@@ -155,12 +155,12 @@ config, trainer recipe), `history.csv` (every measured clock), `nets/<hash>.json
 (the ranking the next run can inherit).
 
 <!-- gen:artifacts -->
-_From the same run as the table above: 53 rows over 10 clocks._
+_From the same run as the table above: 55 rows over 10 clocks._
 
 | artifact | what it holds | this run |
 |---|---|---:|
 | `engine.json` | seed, config, trainer recipe | seed 13827759280116606227, 10 clocks |
-| `history.csv` | one row per live net per clock | 53 rows |
+| `history.csv` | one row per live net per clock | 55 rows |
 | `nets/<hash>.json` | the blueprints | 10 files |
 | `final-field.csv` | the stopping table | 10 rows — 8 ranked, 2 unmeasured; top `F = 0.3594` |
 | `champions.json` | the ranking the next run can inherit | 1 |
