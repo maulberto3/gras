@@ -4,6 +4,7 @@
 mod evolution;
 mod lottery;
 mod population;
+mod precision;
 mod ranking;
 mod run;
 mod topology;

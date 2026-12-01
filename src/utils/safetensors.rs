@@ -83,12 +83,31 @@ fn push_linear(blobs: &mut Vec<TensorBlob>, prefix: &str, layer: &flodl::nn::Lin
     Ok(())
 }
 
-/// Short safetensors dtype tag (`"F32"`, `"F64"`, …).
+/// Short safetensors dtype tag (`"F32"`, `"BF16"`, …). These are the spellings the
+/// safetensors format itself uses, so a bf16 checkpoint stays readable by other
+/// tools that follow the spec.
 fn dtype_tag(dt: DType) -> &'static str {
     match dt {
+        DType::Float16 => "F16",
+        DType::BFloat16 => "BF16",
         DType::Float32 => "F32",
         DType::Float64 => "F64",
         other => unreachable!("unexpected parameter dtype {other:?}"),
+    }
+}
+
+/// The inverse of [`dtype_tag`]: the dtype a recorded tag denotes. An unknown tag
+/// is an error, not a silent f32 — a checkpoint whose width we cannot name must
+/// not be guessed at.
+fn tag_dtype(tag: &str) -> Result<DType> {
+    match tag {
+        "F16" => Ok(DType::Float16),
+        "BF16" => Ok(DType::BFloat16),
+        "F32" => Ok(DType::Float32),
+        "F64" => Ok(DType::Float64),
+        other => Err(TensorError::new(&format!(
+            "safetensors: unknown dtype tag {other:?}"
+        ))),
     }
 }
 
@@ -227,8 +246,17 @@ fn copy_entry(
         .get(a..b)
         .ok_or_else(|| TensorError::new("tensor offsets out of bounds"))?;
     let shape_i64: Vec<i64> = shape.iter().map(|&d| d as i64).collect();
-    let t = Tensor::from_blob(blob, &shape_i64, DType::Float32, flodl::tensor::Device::CPU)?;
+    // The FILE states its width; build at that width, then adopt the parameter's.
+    // The cast is what lets a bf16 run inherit f32 champions (and replay an older
+    // checkpoint) instead of refusing them.
+    let file_dtype = tag_dtype(entry["dtype"].as_str().unwrap_or("F32"))?;
+    let t = Tensor::from_blob(blob, &shape_i64, file_dtype, flodl::tensor::Device::CPU)?;
     let cur = variable.data();
+    let t = if t.dtype() != cur.dtype() {
+        t.to_dtype(cur.dtype())?
+    } else {
+        t
+    };
     if cur.shape() != t.shape() {
         return Err(TensorError::new(&format!(
             "shape mismatch: file {:?} vs network {:?}",

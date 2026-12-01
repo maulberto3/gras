@@ -3,7 +3,7 @@
 use flodl::nn::Module;
 use flodl::nn::optim::Optimizer;
 use flodl::tensor::Result;
-use flodl::{Tensor, Variable};
+use flodl::{DType, Tensor, Variable};
 
 use crate::graph::network::Network;
 use crate::utils::fitness::{Fitness, Metric};
@@ -102,6 +102,36 @@ where
     eval_one_step(net, &loss_fn, fitness, informative, batch)
 }
 
+/// Put the batch on the NET's width for the forward pass, and hand the prediction
+/// back at `f32`.
+///
+/// The dataset, every loss, every fitness and every metric stay f32: a `Bf16` run
+/// changes the arithmetic *inside* the graph — weights and activations at half
+/// width — and never the number the run reports. Two runs at different precision
+/// therefore stay comparable, and the loss keeps the precision that a reduction
+/// needs.
+///
+/// The cast is differentiable: it was measured, not assumed — a bf16 prediction
+/// cast up to f32 still moves every bf16 weight by the same step as an f32 one.
+/// So the gradient crosses the boundary unchanged.
+fn forward_f32(net: &mut Network, inputs: &Tensor, requires_grad: bool) -> Result<Variable> {
+    let dtype = net.dtype();
+    let x = if inputs.dtype() == dtype {
+        inputs.clone()
+    } else {
+        inputs.to_dtype(dtype)?
+    };
+    let pred = net.forward(&Variable::new(x, requires_grad))?;
+    if pred.data().dtype() == DType::Float32 {
+        Ok(pred)
+    } else {
+        Ok(Variable::new(
+            pred.data().to_dtype(DType::Float32)?,
+            requires_grad,
+        ))
+    }
+}
+
 /// One train step: forward + loss + backward + optimizer step on a single
 /// batch. Returns the batch's training loss.
 pub fn train_one_step(
@@ -112,9 +142,8 @@ pub fn train_one_step(
     grad_clip: f32,
 ) -> Result<f32> {
     let (inputs, targets) = batch;
-    let x = Variable::new(inputs.clone(), true);
     let y = Variable::new(targets.clone(), false);
-    let pred = net.forward(&x)?;
+    let pred = forward_f32(net, inputs, true)?;
     let loss = loss_fn(&pred, &y)?;
     let loss_val = loss.item().unwrap_or(0.0) as f32;
     loss.set_requires_grad(true)?;
@@ -135,8 +164,7 @@ pub fn train_one_step_pred_only(
     inputs: &Tensor,
     grad_clip: f32,
 ) -> Result<f32> {
-    let x = Variable::new(inputs.clone(), true);
-    let pred = net.forward(&x)?;
+    let pred = forward_f32(net, inputs, true)?;
     let loss = loss_fn(&pred)?;
     let loss_val = loss.item().unwrap_or(0.0) as f32;
     loss.set_requires_grad(true)?;
@@ -165,7 +193,13 @@ pub fn bench_eval_forward(
 ) -> Result<f64> {
     let reps = reps.max(1);
     net.eval();
-    let x = Variable::new(input.clone(), false);
+    let dtype = net.dtype();
+    let input = if input.dtype() == dtype {
+        input.clone()
+    } else {
+        input.to_dtype(dtype)?
+    };
+    let x = Variable::new(input, false);
     for _ in 0..warmup {
         std::hint::black_box(net.forward(&x)?);
     }
@@ -201,8 +235,7 @@ pub fn eval_one_step(
     let (inputs, targets) = batch;
     let y = Variable::new(targets.clone(), false);
     net.eval();
-    let x = Variable::new(inputs.clone(), false);
-    let pred = net.forward(&x)?;
+    let pred = forward_f32(net, inputs, false)?;
     let loss = loss_fn(&pred, &y)?;
     let loss_val = loss.item().unwrap_or(0.0) as f32;
     net.train();

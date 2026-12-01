@@ -68,8 +68,12 @@ impl CoreEngine {
         if !self.networks.contains_key(hash) {
             let state = self.state.net(hash)?;
             let topo = state.topology().ok()?;
-            let mut net =
-                crate::graph::network::Network::build(&topo, self.config.device()).ok()?;
+            let mut net = crate::graph::network::Network::build_with_dtype(
+                &topo,
+                self.config.device(),
+                self.config.dtype(),
+            )
+            .ok()?;
             let weights = nets_dir.join(format!("{hash}.safetensors"));
             crate::utils::safetensors::load_safetensors(&mut net, &weights).ok()?;
             from_disk = Some(net);
