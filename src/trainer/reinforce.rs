@@ -11,8 +11,30 @@ use crate::utils::race_steps::train_one_step_pred_only;
 use flodl::nn::Module;
 use flodl::nn::optim::Optimizer;
 use flodl::tensor::Result;
-use flodl::{Device, Tensor, Variable};
+use flodl::{DType, Device, Tensor, Variable};
 use std::cmp::Ordering;
+
+/// A tensor at the NET's weight width — how f32 world data (the environment's
+/// observations, the update's flat batch) enters a run that stores bf16.
+fn at_net_width(net: &Network, t: Tensor) -> Result<Tensor> {
+    let dtype = net.dtype();
+    if t.dtype() == dtype {
+        Ok(t)
+    } else {
+        t.to_dtype(dtype)
+    }
+}
+
+/// A prediction back at f32 — where the loss, the mask and the batch reductions
+/// live. The cast is differentiable, so the gradient crosses it into half-width
+/// weights unchanged (see `forward_f32` in `utils::race_steps`).
+fn as_f32(t: Tensor) -> Result<Tensor> {
+    if t.dtype() == DType::Float32 {
+        Ok(t)
+    } else {
+        t.to_dtype(DType::Float32)
+    }
+}
 
 /// Gradient-norm clip per optimizer step (default: the cartpole recipe's 2.0;
 /// 0 disables clipping).
@@ -350,7 +372,10 @@ impl<E: Env> Reinforce<E> {
             // The row the net SEES and the row the update re-forwards are the same
             // one, so a channel cannot drift between play and update.
             let fed = memory.row(&obs);
-            let row = Tensor::from_f32(&fed, &[1, fed.len() as i64], self.device)?;
+            let row = at_net_width(
+                net,
+                Tensor::from_f32(&fed, &[1, fed.len() as i64], self.device)?,
+            )?;
             let values = net
                 .forward(&Variable::new(row, false))?
                 .data()
@@ -416,14 +441,19 @@ impl<E: Env> Reinforce<E> {
         // forward), and the policy that played the episodes above did
         net.train();
         let x = Variable::new(
-            Tensor::from_f32(&flat, &[total as i64, input_dim as i64], self.device)?,
+            at_net_width(
+                net,
+                Tensor::from_f32(&flat, &[total as i64, input_dim as i64], self.device)?,
+            )?,
             true,
         );
         // pred: [total, actions]
         let pred = net.forward(&x)?;
         // The score function ∇log π(a|s) REQUIRES a normalized log-prob: raw logits (or an argmax
-        // indicator) are not a gradient — keep the log_softmax.
-        let logp = pred.data().log_softmax(1)?;
+        // indicator) are not a gradient — keep the log_softmax. The MASK, the advantages and the
+        // batch reductions below are f32 on purpose (a batch mean over a coarse grid is where a
+        // low-precision run loses its signal), so a half-width prediction comes back up first.
+        let logp = as_f32(pred.data())?.log_softmax(1)?;
         let m = Tensor::from_f32(&mask, &[total as i64, actions as i64], self.device)?;
         // Zero out the actions not taken: [total, actions] → one finite term per row.
         let chosen = logp.mul(&m)?;

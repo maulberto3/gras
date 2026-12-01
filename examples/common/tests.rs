@@ -10,7 +10,7 @@
 //! `EngineArgs` without a setter, or wired to a constant, fails here.
 
 use clap::Parser;
-use gras::engine::config::LogLevel;
+use gras::engine::config::{LogLevel, Precision};
 use gras::prelude::*;
 use std::path::Path;
 
@@ -48,6 +48,8 @@ fn every_engine_flag_reaches_the_built_config() {
         "123",
         "--checkpoint-every",
         "9",
+        "--precision",
+        "bf16",
         // Tickets
         "--ticket-p-min",
         "0.11",
@@ -107,6 +109,11 @@ fn every_engine_flag_reaches_the_built_config() {
     // Run
     assert_eq!(cfg.stop.max_steps, Some(123));
     assert_eq!(cfg.run.checkpoint_every, 9);
+    assert_eq!(
+        cfg.precision,
+        Precision::Bf16,
+        "`--precision bf16` must reach the config, not just the CLI"
+    );
     assert!(cfg.run.trace_file);
     assert!(!cfg.run.csv_export);
     assert!(!cfg.run.save_optim);
@@ -227,6 +234,15 @@ fn the_no_change_stop_is_armed_in_either_direction() {
         assert!(!plateau.observe(&snap(0.5, 1, direction)), "{direction:?}");
         assert!(plateau.observe(&snap(0.5, 2, direction)), "{direction:?}");
     }
+}
+
+/// Precision defaults to f32: the examples must never change a run's arithmetic
+/// unless the user asked. (The engine's default is the same value; this pins the
+/// parse — a typo'd `default_value` would silently move every example run to bf16.)
+#[test]
+fn precision_defaults_to_f32() {
+    let cfg = config_from(&[]);
+    assert_eq!(cfg.precision, Precision::F32);
 }
 
 /// Inheritance OFF stays the example's default, so a plain run still starts all-random

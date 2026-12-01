@@ -703,8 +703,7 @@ impl CoreEngine {
         initial_fitness: Option<f32>,
     ) -> Result<()> {
         for (ordinal, (topo, label)) in topologies.iter().enumerate() {
-            let net =
-                Network::build_with_dtype(topo, self.config.device(), self.config.dtype())?;
+            let net = Network::build_with_dtype(topo, self.config.device(), self.config.dtype())?;
             // Lineage: founders are labeled `founder-<ordinal>`, distinct from `random` /
             // `crossover-*` origins; a label supplied by the caller (the champion) wins.
             let origin = label

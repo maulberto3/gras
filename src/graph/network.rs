@@ -122,14 +122,39 @@ struct BuildPlan {
 }
 
 impl Network {
-    /// Compile blueprint on the given device, deriving the architecture-affecting
-    /// knobs from the topology (seed + dropout) so replay reproduces the exact net.
+    /// Compile at `f32` — the default the tests and tools use. The engine itself
+    /// goes through [`Self::build_with_dtype`] with the run's precision, so no
+    /// build site has to remember the default.
     pub fn build(graph: &Topology, device: Device) -> flodl::tensor::Result<Self> {
+        Self::build_with_dtype(graph, device, DType::Float32)
+    }
+
+    /// The dtype this net's parameters are actually stored at, read off the first
+    /// piece (a net is built all-or-nothing, so one probe answers for all).
+    pub fn dtype(&self) -> DType {
+        self.layers
+            .iter()
+            .find_map(|l| Some(l.weight.variable.data().dtype()))
+            .unwrap_or(DType::Float32)
+    }
+
+    /// Compile blueprint on the given device at the run's weight precision,
+    /// deriving the architecture-affecting knobs from the topology (seed +
+    /// dropout) so replay reproduces the exact net.
+    ///
+    /// The dtype is the engine's single authority (`RaceConfig::dtype`) — every
+    /// build site passes it, so a run cannot end up with a mixed-precision
+    /// population.
+    pub fn build_with_dtype(
+        graph: &Topology,
+        device: Device,
+        dtype: DType,
+    ) -> flodl::tensor::Result<Self> {
         Self::build_with_options(
             graph,
             &NetworkOptions {
                 device,
-                dtype: DType::Float32,
+                dtype,
                 // Canonical init: the run's shared weight seed when the engine stamped one, else
                 // the blueprint's own — a replay of an older run (whose blueprints predate
                 topology_seed: graph
@@ -157,6 +182,7 @@ impl Network {
     pub fn build_with_inventory(
         graph: &Topology,
         device: Device,
+        dtype: DType,
         inventory: &mut LayerInventory,
     ) -> flodl::tensor::Result<Self> {
         // Twin indices count within ONE net, so a net's first `16→16` node is `#0`
@@ -166,7 +192,7 @@ impl Network {
             graph,
             &NetworkOptions {
                 device,
-                dtype: DType::Float32,
+                dtype,
                 // The canonical init seed still salts the FIRST draw; with an inventory
                 // the per-piece key is what decides, so this stays only for parity.
                 topology_seed: graph
@@ -373,13 +399,14 @@ impl Network {
                                 &[1, d],
                                 opts.device,
                             )?,
-                            _ => Tensor::from_f32(
+                            _ => Self::tensor_at(
                                 &mask
                                     .iter()
                                     .map(|b| if *b == 0 { 0.0 } else { 1.0 })
                                     .collect::<Vec<f32>>(),
                                 &[1, d],
                                 opts.device,
+                                opts.dtype,
                             )?,
                         };
                         Ok(Some(t))
@@ -445,6 +472,26 @@ impl Network {
         })
     }
 
+    /// Build a tensor from f32 values at the RUN's width.
+    ///
+    /// The init distributions are drawn and computed in f32 on purpose: the draw is
+    /// seeded per piece, so changing the STORAGE width must not change *which*
+    /// numbers a piece is born with — only how precisely they are kept. That is what
+    /// makes an `f32` run and a `bf16` run the same gene draw at two widths.
+    fn tensor_at(
+        vals: &[f32],
+        shape: &[i64],
+        device: Device,
+        dtype: DType,
+    ) -> flodl::tensor::Result<Tensor> {
+        let t = Tensor::from_f32(vals, shape, device)?;
+        if dtype == DType::Float32 {
+            Ok(t)
+        } else {
+            t.to_dtype(dtype)
+        }
+    }
+
     /// Build a `Linear` from an INVENTORY piece — `in*out` weight values followed
     fn linear_from_piece(
         vals: &[f64],
@@ -473,8 +520,8 @@ impl Network {
                 let w32: Vec<f32> = w.iter().map(|&v| v as f32).collect();
                 let b32: Vec<f32> = b.iter().map(|&v| v as f32).collect();
                 (
-                    Tensor::from_f32(&w32, &[out_dim, in_dim], device)?,
-                    Tensor::from_f32(&b32, &[out_dim], device)?,
+                    Self::tensor_at(&w32, &[out_dim, in_dim], device, dtype)?,
+                    Self::tensor_at(&b32, &[out_dim], device, dtype)?,
                 )
             }
         };
@@ -494,7 +541,18 @@ impl Network {
         rng: Option<&mut fastrand::Rng>,
     ) -> flodl::tensor::Result<Linear> {
         let Some(rng) = rng else {
-            return Linear::on_device(in_dim, out_dim, device);
+            // flodl's own init is f32; adopt the run's width on the way out so this
+            // fallback cannot hand a run a layer at the wrong precision.
+            let mut layer = Linear::on_device(in_dim, out_dim, device)?;
+            if dtype != DType::Float32 {
+                let w = layer.weight.variable.data().to_dtype(dtype)?;
+                layer.weight.variable.set_data(w);
+                if let Some(bias) = &mut layer.bias {
+                    let b = bias.variable.data().to_dtype(dtype)?;
+                    bias.variable.set_data(b);
+                }
+            }
+            return Ok(layer);
         };
         let n = (out_dim * in_dim) as usize;
         let bound = 1.0 / (in_dim as f64).sqrt();
@@ -507,7 +565,7 @@ impl Network {
                 let data: Vec<f32> = (0..n)
                     .map(|_| ((rng.f64() * 2.0 - 1.0) * bound) as f32)
                     .collect();
-                Tensor::from_f32(&data, &[out_dim, in_dim], device)?
+                Self::tensor_at(&data, &[out_dim, in_dim], device, dtype)?
             }
         };
         let b = match dtype {
@@ -521,7 +579,7 @@ impl Network {
                 let data: Vec<f32> = (0..out_dim as usize)
                     .map(|_| ((rng.f64() * 2.0 - 1.0) * bound) as f32)
                     .collect();
-                Tensor::from_f32(&data, &[out_dim], device)?
+                Self::tensor_at(&data, &[out_dim], device, dtype)?
             }
         };
         Ok(Linear {
@@ -588,8 +646,14 @@ impl Network {
             debug!(
                 "Network::forward -- node {node_id} has no wired input port; feeding zeros [{batch}, {dim}]"
             );
+            // The fallback must match the NET's width: a bf16 node meeting an f32
+            // zero tensor is a dtype error at the first combine, not a rounding one.
             let opts = flodl::TensorOptions {
-                dtype: flodl::DType::Float32,
+                dtype: self
+                    .layers
+                    .get(node_id)
+                    .map(|l| l.weight.variable.data().dtype())
+                    .unwrap_or(flodl::DType::Float32),
                 device: Device::CPU,
             };
             return Ok(Variable::new(
@@ -617,18 +681,37 @@ impl Network {
     }
 
     /// Step 5: Apply the node's standardize op (LayerNorm or identity).
+    ///
+    /// The norms compute in f32 — their own parameters are f32, and a mean/variance
+    /// over half-width activations is exactly the reduction that wants the extra
+    /// precision. That is the right arithmetic; what has to be fixed here is the
+    /// BOUNDARY, so the next piece receives the width this net is built at.
     fn standardize(&self, node_id: usize, x: Variable) -> flodl::tensor::Result<Variable> {
+        let width = x.data().dtype();
         match self.nodes[node_id].standardize {
-            Some(op) => op.apply(&x),
+            Some(op) => Self::same_width(op.apply(&x)?, width),
             None => Ok(x),
+        }
+    }
+
+    /// Bring an intermediate back to `width` when a module computed it higher.
+    ///
+    /// The cast is differentiable, so a bf16 net can keep an f32 norm in the middle
+    /// of its graph and still backpropagate through it into half-width weights.
+    fn same_width(x: Variable, width: DType) -> flodl::tensor::Result<Variable> {
+        if x.data().dtype() == width {
+            Ok(x)
+        } else {
+            Ok(Variable::new(x.data().to_dtype(width)?, true))
         }
     }
 
     /// Step 6: apply dropout (hidden nodes only, training mode only) to the node's
     /// SHARED base tensor — one mask draw per node, so replay determinism holds.
     fn apply_dropout(&self, node_id: usize, x: Variable) -> flodl::tensor::Result<Variable> {
+        let width = x.data().dtype();
         match &self.dropout_layers[node_id] {
-            Some(dropout) => dropout.forward(&x),
+            Some(dropout) => Self::same_width(dropout.forward(&x)?, width),
             None => Ok(x),
         }
     }
@@ -649,8 +732,10 @@ impl Network {
             .first()
             .map(|l| l.weight.variable.data().device())
             .unwrap_or(Device::CPU);
+        // The probe rides the NET's width: a zero tensor at f32 meeting a bf16 layer
+        // is a matmul dtype error, not a reading.
         let opts = flodl::TensorOptions {
-            dtype: DType::Float32,
+            dtype: self.dtype(),
             device,
         };
         let mut probe = Variable::new(Tensor::zeros(&[1, self.input_dim as i64], opts)?, false);
@@ -800,7 +885,11 @@ impl Network {
                     }
                     let merged = Self::merge_input_columns(merged, c_in, &donor_w, d_in);
                     let device = dst.weight.variable.data().device();
-                    let merged = Tensor::from_f32(&merged, &[c_out as i64, c_in as i64], device)?;
+                    // Inherited weights keep the CHILD's width — a merge must never
+                    // hand a bf16 child an f32 parameter.
+                    let dtype = dst.weight.variable.data().dtype();
+                    let merged =
+                        Self::tensor_at(&merged, &[c_out as i64, c_in as i64], device, dtype)?;
                     dst.weight.variable.set_data(merged);
                 }
                 if let (Some(db), Some(sb)) = (&mut dst.bias, &src.bias) {
@@ -917,7 +1006,10 @@ impl Network {
             let chunk = blob
                 .get(*cursor..*cursor + n)
                 .ok_or_else(|| flodl::tensor::TensorError::new("import_weights: blob truncated"))?;
-            let fresh = flodl::tensor::Tensor::from_f32(chunk, &shape, data.device())?;
+            // Imported weights adopt the DESTINATION parameter's width: an f32 blob
+            // (an older run's champion) can seed a bf16 net, and a bf16 blob is not
+            // silently widened.
+            let fresh = Self::tensor_at(chunk, &shape, data.device(), var.data().dtype())?;
             var.set_data(fresh);
             *cursor += n;
             *seen += 1;
