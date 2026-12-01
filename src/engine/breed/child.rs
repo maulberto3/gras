@@ -58,9 +58,10 @@ fn mix_feature_masks(
                     .collect()
             })
             .collect(),
-        CrossoverOp::OnePoint => {
+        CrossoverOp::OnePoint | CrossoverOp::OnePointTail => {
             // ONE pivot over the whole mask genome, row-major: the earlier ports (and the head
-            // the cut row) come from A, the rest from B.
+            // the cut row) come from A, the rest from B. The tail cut changes NODES, not the
+            // feature-mask line, so it mixes masks exactly like the equal-length cut.
             let total = n * width;
             let pivot = if total > 1 { rng.usize(1..total) } else { 0 };
             (0..n)
@@ -725,8 +726,8 @@ pub struct RaceChild {
     pub net: Network,
     /// Optimizer whose Adam state carries forward across steps.
     pub optimizer: Box<dyn Optimizer>,
-    /// What the crossover operator exchanged (`uniform` only), so the run ledger can
-    /// total it without reparsing the lineage string.
+    /// What the crossover operator exchanged (every operator reports), so the run ledger
+    /// can total it without reparsing the lineage string.
     pub cx: Option<CxReport>,
 }
 
@@ -848,6 +849,12 @@ impl CoreEngine {
                         cx_report = report;
                         fired
                     }
+                    CrossoverOp::OnePointTail => {
+                        let report = Topology::cx_one_point_tail_with_report(&mut pa, &mut pb, rng);
+                        let fired = report.is_some();
+                        cx_report = report;
+                        fired
+                    }
                     CrossoverOp::Uniform => {
                         // Per-swap probability for the uniform operator.
                         const UNIFORM_SWAP_PROB: f32 = 0.5;
@@ -872,6 +879,9 @@ impl CoreEngine {
                     if kept_side == 1 {
                         if let Some(rep) = cx_report.as_mut() {
                             std::mem::swap(&mut rep.moved, &mut rep.moved_b);
+                            // Unequal tails give the two reciprocals DIFFERENT genomes, so the
+                            // scalars must follow the provenance onto the kept side.
+                            rep.recount();
                         }
                     }
                     // Both parents' rows, in their post-finalize port numbering.
@@ -888,6 +898,7 @@ impl CoreEngine {
                     child_topo = Some(pa);
                     cx_note = match op {
                         CrossoverOp::OnePoint => "crossover-one-point",
+                        CrossoverOp::OnePointTail => "crossover-one-point-tail",
                         CrossoverOp::Uniform => "crossover-uniform",
                     }
                     .to_string();
@@ -1146,7 +1157,12 @@ impl CoreEngine {
         // Build from the run's LAYER INVENTORY: a piece's initial values
         // function of its own gene, not of what happened to be built before
         let mut inventory = crate::graph::inventory::LayerInventory::new(self.header.run_seed);
-        let mut net = Network::build_with_inventory(&topo, self.config.device(), &mut inventory)?;
+        let mut net = Network::build_with_inventory(
+            &topo,
+            self.config.device(),
+            self.config.dtype(),
+            &mut inventory,
+        )?;
         // INHERITANCE: crossover recombines the BLUEPRINT only, so without this the child re-rolls
         // a fresh init and its parents' training is thrown away.
         if let Some(kept_hash) = inherit_kept {

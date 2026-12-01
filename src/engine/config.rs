@@ -151,7 +151,7 @@ pub struct EvolutionConfig {
     pub crossover_cull_policy: CrossCullPolicy,
     /// Who a firing mutation roll evicts (mutation-only; crossover children follow `crossover_cull_policy`).
     pub mutation_cull_policy: MutationCullPolicy,
-    /// Crossover operator pool (`"one_point"` | `"uniform"`), drawn uniformly per attempt. Empty ⇒ both.
+    /// Crossover operator pool (`"one_point"` | `"uniform"` | `"one_point_tail"`), drawn uniformly per attempt. Empty ⇒ all three.
     pub crossover_ops_pool: Vec<String>,
     /// How a crossover attempt draws its parents: [`SelectionMethod::Roulette`] (default), a `Tournament { k }`, or [`SelectionMethod::Elite`].
     pub crossover_selection: SelectionMethod,
@@ -331,6 +331,55 @@ impl Default for RunSettings {
     }
 }
 
+/// Numeric precision every net in the run is materialized in.
+///
+/// This is an EXECUTION knob, not an architecture one: the same blueprint at
+/// `F32` and `Bf16` is the same topology and the same gene draw, just carried in
+/// half the bytes. Because it changes the numbers a run records, it is written
+/// into `engine.json` and re-adopted on resume — a bf16 run is a *different*
+/// run, never a transparent optimization of an f32 one.
+///
+/// `Bf16` stores weights, gradients and optimizer state at half width. On a CPU
+/// without a BF16 hardware path libtorch emulates it, so it buys memory and
+/// costs time; on a GPU the trade inverts. Both facts are the caller's to weigh.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Precision {
+    /// 32-bit floats — the default, and the only precision the parity tests cover.
+    #[default]
+    F32,
+    /// 16-bit brain floats: f32's exponent range, 7 mantissa bits.
+    Bf16,
+}
+
+impl Precision {
+    /// The dtype a net's tensors are built at.
+    pub fn dtype(self) -> flodl::DType {
+        match self {
+            Precision::F32 => flodl::DType::Float32,
+            Precision::Bf16 => flodl::DType::BFloat16,
+        }
+    }
+
+    /// The wire spelling recorded in `engine.json`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Precision::F32 => "f32",
+            Precision::Bf16 => "bf16",
+        }
+    }
+
+    /// Parse a recorded spelling. `None` for anything unknown — callers fall
+    /// back to [`Precision::default`], which is what every pre-field header meant.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "f32" | "float32" | "fp32" => Some(Precision::F32),
+            "bf16" | "bfloat16" => Some(Precision::Bf16),
+            _ => None,
+        }
+    }
+}
+
 /// The aggregate run config. A knob's path says what it governs:
 /// `config.lottery.train_merit_p_min`, `config.stop.max_steps`, `config.topology.drift_prob`.
 /// Mode is the one split that stays at the top: the arm IS the mode.
@@ -351,6 +400,10 @@ pub struct RaceConfig {
     pub run: RunSettings,
     /// The training paradigm / problem space target.
     pub mode: RunMode,
+    /// Numeric precision the run's networks are built at. Recorded in the header
+    /// and re-adopted on resume; default `F32`, which is what every run before
+    /// the knob actually used.
+    pub precision: Precision,
     /// Mode-specific knobs (tabular vs RL) — the arm is carried in the type.
     pub mode_specific: ModeConfig,
 }
@@ -372,6 +425,13 @@ impl RaceConfig {
         }
     }
 
+    /// The dtype the engine materializes every net in — the single authority the
+    /// founding pool, the exam, children and resume all read. Mirrors
+    /// [`Self::device`]: one accessor, so no build site invents its own answer.
+    pub fn dtype(&self) -> flodl::DType {
+        self.precision.dtype()
+    }
+
     /// The loop the reference run was tuned on (`examples/cartpole.rs`): two rolls a clock on each
     /// channel, tournament-2 crossover parents, a 5-reading window, the inverted lottery
     pub fn defaults() -> Self {
@@ -384,6 +444,7 @@ impl RaceConfig {
             stop: StopConfig::default(),
             run: RunSettings::default(),
             mode: DEFAULT_RUN_MODE,
+            precision: Precision::default(),
             mode_specific: ModeConfig::Tabular,
         }
     }
@@ -518,6 +579,8 @@ impl RaceConfig {
         } else {
             RunMode::Tabular
         };
+        // `""` = a header written before the knob: those runs were f32.
+        cfg.precision = Precision::parse(&snap.precision).unwrap_or_default();
         cfg
     }
 
@@ -562,7 +625,7 @@ mod builder;
 pub use builder::RaceConfigBuilder;
 
 impl RaceConfig {
-    /// Resolve the crossover operator pool: the configured labels validated, or both when empty.
+    /// Resolve the crossover operator pool: the configured labels validated, or all three when empty.
     pub fn resolved_crossover_ops(&self) -> Result<Vec<CrossoverOp>, String> {
         super::founding::pool::resolve::<super::founding::pool::CrossoverOpsPool>(self)
     }

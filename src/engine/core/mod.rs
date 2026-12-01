@@ -703,7 +703,8 @@ impl CoreEngine {
         initial_fitness: Option<f32>,
     ) -> Result<()> {
         for (ordinal, (topo, label)) in topologies.iter().enumerate() {
-            let net = Network::build(topo, self.config.device())?;
+            let net =
+                Network::build_with_dtype(topo, self.config.device(), self.config.dtype())?;
             // Lineage: founders are labeled `founder-<ordinal>`, distinct from `random` /
             // `crossover-*` origins; a label supplied by the caller (the champion) wins.
             let origin = label
@@ -792,6 +793,9 @@ impl CoreEngine {
                         .map(|o| match o {
                             crate::evolution::crossover::CrossoverOp::OnePoint => "one_point",
                             crate::evolution::crossover::CrossoverOp::Uniform => "uniform",
+                            crate::evolution::crossover::CrossoverOp::OnePointTail => {
+                                "one_point_tail"
+                            }
                         })
                         .collect::<Vec<&str>>()
                         .join(",")

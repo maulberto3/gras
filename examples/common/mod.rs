@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use clap::Args;
 use gras::SelectionMethod;
 use gras::engine::config::{
-    CrossCullPolicy, DEFAULT_TOURNAMENT_SIZE, LogLevel, MeanType, MutationCullPolicy,
+    CrossCullPolicy, DEFAULT_TOURNAMENT_SIZE, LogLevel, MeanType, MutationCullPolicy, Precision,
     RaceConfigBuilder, TrainTicket,
 };
 use gras::prelude::{Direction, RaceSnapshot};
@@ -73,6 +73,20 @@ pub struct EngineArgs {
     /// Steps between checkpoints — weights, frontier states and the CSV flush.
     #[arg(long, value_name = "N", default_value_t = CHECKPOINT_EVERY, help_heading = "Run")]
     pub checkpoint_every: usize,
+
+    /// Weight precision every net is built at: `f32` (the default and the only
+    /// precision the parity tests cover) or `bf16` (half the bytes per parameter).
+    /// Weights, checkpoints and `engine.json` all carry it; a resume rebuilds at the
+    /// recorded width. On a CPU without a BF16 hardware path libtorch EMULATES bf16,
+    /// so it buys memory and costs time — measure before you trust a speedup.
+    #[arg(
+        long,
+        value_name = "PRECISION",
+        value_parser = ["f32", "bf16"],
+        default_value = "f32",
+        help_heading = "Run"
+    )]
+    pub precision: String,
 
     // ── Tickets (the train-eval lottery) ─────────────────────────────────────
     /// Lottery FLOOR `p_min`: the chance the WORST-graded net is paid each clock (`p_min == p_max` pays all alike).
@@ -262,7 +276,8 @@ pub struct EngineArgs {
     )]
     pub crossover_fitter_base: bool,
 
-    /// Crossover operator pool, drawn per attempt: `one_point` and/or `uniform`; empty = both.
+    /// Crossover operator pool, drawn per attempt: `one_point`, `uniform` (both keep the node
+    /// count) and `one_point_tail` (whole-tail splice, redistributes sizes); empty = all three.
     #[arg(
         long,
         value_name = "LIST",
@@ -570,7 +585,8 @@ pub fn engine_config(
     log_level: LogLevel,
 ) -> RaceConfigBuilder {
     let mut builder = builder
-        // SETUP
+        // SETUP — the width every net is built at, recorded in `engine.json`.
+        .set_precision(Precision::parse(&engine.precision).unwrap_or_default())
         .set_run_log_level(log_level)
         .set_run_checkpoint_every(engine.checkpoint_every)
         .set_run_save_optim(engine.save_optim)

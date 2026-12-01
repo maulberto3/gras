@@ -71,13 +71,26 @@ pub(crate) struct CrossoverOpsPool;
 impl SearchPool for CrossoverOpsPool {
     type Choice = CrossoverOp;
     const LABEL: &'static str = "crossover_ops_pool";
-    const ACCEPTED: &'static [&'static str] = &["one_point", "onepoint", "uniform"];
+    const ACCEPTED: &'static [&'static str] = &[
+        "one_point",
+        "onepoint",
+        "uniform",
+        "one_point_tail",
+        "onepointtail",
+    ];
 
     fn entries(cfg: &RaceConfig) -> &[String] {
         &cfg.evolution.crossover_ops_pool
     }
     fn default_choices() -> Vec<CrossoverOp> {
-        vec![CrossoverOp::OnePoint, CrossoverOp::Uniform]
+        // An empty pool draws from all three, `one_point_tail` included.
+        // NOTE: this changes the stream of every run whose `engine.json` records an empty pool,
+        // so runs recorded before the tail operator existed no longer replay birth-for-birth.
+        vec![
+            CrossoverOp::OnePoint,
+            CrossoverOp::Uniform,
+            CrossoverOp::OnePointTail,
+        ]
     }
     fn parse(entry: &str) -> Option<CrossoverOp> {
         CrossoverOp::try_from(entry).ok()
@@ -235,6 +248,7 @@ mod tests {
         StandardizePool, names, resolve,
     };
     use crate::engine::config::RaceConfig;
+    use crate::evolution::crossover::CrossoverOp;
 
     /// The pool's raw entries as a mutable field, by label — the test's
     /// per-pool knowledge, and a loud panic if a sixth pool is added without
@@ -302,6 +316,22 @@ mod tests {
         contract::<CombineOpPool>();
         contract::<StandardizePool>();
         contract::<FeatureSplitPool>();
+    }
+
+    /// An empty pool is the default, and it draws every operator — the tail splice
+    /// included. Pinned here because it is the default that decides what a plain run does.
+    #[test]
+    fn empty_crossover_pool_draws_all_three_operators() {
+        let cfg = RaceConfig::defaults();
+        let ops = resolve::<CrossoverOpsPool>(&cfg).expect("an empty pool always resolves");
+        assert_eq!(
+            ops,
+            vec![
+                CrossoverOp::OnePoint,
+                CrossoverOp::Uniform,
+                CrossoverOp::OnePointTail
+            ]
+        );
     }
 
     /// The split pool's `Choice` is an `Option`, so "no split" must survive

@@ -644,6 +644,155 @@ fn step_one_net_writes_state_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The precision knob must reach the NETS, not just the header: a `Bf16` run
+/// seeds half-width parameters, trains them without promoting, writes them at
+/// that width, and a resume rebuilds them at the width the config names.
+///
+/// This is the end-to-end proof for four separate seams at once: construction
+/// (`Preferences::dtype` → every build site), the loss boundary (f32 in, f32
+/// out), the safetensors tag (`BF16`, which used to be an `unreachable!` panic),
+/// and the header that carries the width to the next process.
+#[test]
+fn precision_bf16_reaches_nets_weights_and_resume() {
+    use crate::engine::config::{PopulationConfig, Precision, RunSettings};
+
+    // Fresh dir per run: this test writes real artifacts and resumes from them.
+    let dir = std::env::temp_dir().join(format!("gras-precision-bf16-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let data_dir = tiny_dataset_dir("precision_bf16");
+
+    let mk_config = || {
+        let mut c = RaceConfig {
+            population: PopulationConfig {
+                pop_size: 0,
+                ..Default::default()
+            },
+            run: RunSettings {
+                checkpoint_every: 0,
+                csv_export: false,
+                ..Default::default()
+            },
+            ..RaceConfig::defaults()
+        };
+        c.precision = Precision::Bf16;
+        c
+    };
+
+    let mut engine = crate::engine::TabularEngine::from_spec(
+        crate::engine::start::run_spec::RunSpec::tabular(
+            data_dir.clone(),
+            mk_config(),
+            fitness(),
+            crate::trainer::TabularTrainer::new(loss_fn()),
+            Some(42),
+            Some(dir.clone()),
+        ),
+    )
+    .unwrap();
+    engine
+        .seed_population_internal(vec![tiny_topology(7)], None)
+        .unwrap();
+    let hash = engine.state.live_hashes()[0].clone();
+
+    // 1. In memory: really half-width, not f32 wearing a label.
+    assert_eq!(engine.networks[&hash].dtype(), flodl::DType::BFloat16);
+
+    // 2. It trains, and the step does not quietly promote it back to f32.
+    engine.step_one_net(&hash, 0).unwrap();
+    assert_eq!(engine.networks[&hash].dtype(), flodl::DType::BFloat16);
+    {
+        let state = engine.state.net(&hash).unwrap();
+        let m = state.last_metrics.as_ref().unwrap();
+        assert!(m.train_loss.is_finite(), "loss must stay a finite f32: {m:?}");
+        assert!(m.fitness.is_finite(), "fitness must stay a finite f32: {m:?}");
+    }
+
+    // 3. The weights go to disk at the run's width — this used to panic in the
+    //    tag map, and the loader used to force f32 back on the way in.
+    engine.write_live_frontier_states().unwrap();
+    engine.write_live_net_weights().unwrap();
+    let path = dir.join("nets").join(format!("{hash}.safetensors"));
+    let bytes = std::fs::read(&path).expect("weights were written");
+    let header_len = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+    let header = std::str::from_utf8(&bytes[8..8 + header_len]).unwrap();
+    assert!(
+        header.contains("\"BF16\""),
+        "weights must be recorded at the run's width: {header}"
+    );
+
+    // 4. The header names the width, so the next process does not have to guess.
+    let written = crate::state::load_engine_json(&dir).unwrap();
+    assert_eq!(written.config.precision, "bf16");
+
+    // 5. Resume rebuilds the population at that width and loads the BF16 blobs.
+    drop(engine);
+    // One net was seeded by hand above, so the resume config must expect one seat.
+    let mut resume_config = mk_config();
+    resume_config.population.pop_size = 1;
+
+    // A resume that forgets the width must be REFUSED, not silently rebuilt at f32
+    // over bf16 weights: precision is part of the numbers, not a display preference.
+    let mut wrong = mk_config();
+    wrong.population.pop_size = 1;
+    wrong.precision = crate::engine::config::Precision::F32;
+    let refused = crate::engine::TabularEngine::resume(
+        dir.clone(),
+        data_dir.clone(),
+        wrong,
+        fitness(),
+        crate::trainer::TabularTrainer::new(loss_fn()),
+    );
+    let err = match refused {
+        Ok(_) => panic!("a precision mismatch must not resume"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        err.contains("precision") && err.contains("bf16"),
+        "the refusal must name both widths: {err}"
+    );
+    let resumed = crate::engine::TabularEngine::resume(
+        dir.clone(),
+        data_dir,
+        resume_config,
+        fitness(),
+        crate::trainer::TabularTrainer::new(loss_fn()),
+    )
+    .unwrap();
+    let live = resumed.state.live_hashes();
+    assert!(!live.is_empty(), "the resume kept its population");
+    for h in live {
+        assert_eq!(
+            resumed.networks[&h].dtype(),
+            flodl::DType::BFloat16,
+            "a resumed net must keep the recorded width"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A header written before the knob says nothing about precision — those runs
+/// were f32, and the resume path must read silence as exactly that rather than
+/// refusing every older run.
+#[test]
+fn precision_reads_a_legacy_header_as_f32() {
+    use crate::engine::config::{Precision, RaceConfig};
+
+    let legacy: crate::state::ConfigSnapshot =
+        serde_json::from_str("{}").expect("an empty snapshot is the oldest header");
+    assert_eq!(RaceConfig::from_snapshot(&legacy).precision, Precision::F32);
+
+    let recorded: crate::state::ConfigSnapshot =
+        serde_json::from_str(r#"{"precision":"bf16"}"#).unwrap();
+    assert_eq!(RaceConfig::from_snapshot(&recorded).precision, Precision::Bf16);
+
+    // Round-trip: what a bf16 run writes is what reads back.
+    let mut cfg = RaceConfig::defaults();
+    cfg.precision = Precision::Bf16;
+    let snap = crate::state::ConfigSnapshot::from_config(&cfg, None, None);
+    assert_eq!(snap.precision, "bf16");
+    assert_eq!(cfg.dtype(), flodl::DType::BFloat16);
+}
+
 // ── RL mode (RunSpec::rl) ─────────────────────────────────────────
 
 /// Minimal RlStep for construction-validation tests: reports a constant
@@ -1319,6 +1468,61 @@ fn fitter_base_puts_the_better_parent_first() {
         assert!(checked > 0, "seed {seed}: no measurable crossover birth");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// END-TO-END: the opt-in unequal-tail cut is reachable from the operator pool, births a child,
+/// names itself in the lineage, and never lands outside the run's own hidden-node cap.
+#[test]
+fn one_point_tail_is_selectable_and_births_a_bounded_child() {
+    let dir = std::env::temp_dir().join("gras-tail-cut");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut eng = engine(&dir, 13).unwrap();
+    eng.config.evolution.crossover_ops_pool = vec!["one_point_tail".to_string()];
+    eng.config.topology.drift_prob = 0.0;
+    eng.config.topology.options.max_hidden_num_nodes = 4;
+    // Founders of DIFFERENT hidden counts, so a cut can actually move a size.
+    let founders: Vec<Topology> = (0..6)
+        .map(|seed| {
+            let mut topo = tiny_topology(seed);
+            for _ in 0..(seed % 3) {
+                topo.create_random_hidden_node();
+            }
+            topo.finalize();
+            topo
+        })
+        .collect();
+    eng.seed_population_internal(founders, Some(0.5)).unwrap();
+
+    let mut fired = 0usize;
+    for clock in 0..24 {
+        let Some(child) = eng.generate_child(clock, 0).unwrap() else {
+            continue;
+        };
+        let lineage = child.state.created_from.clone().unwrap_or_default();
+        if !lineage.starts_with("crossover-one-point-tail") {
+            continue;
+        }
+        fired += 1;
+        assert!(
+            lineage.contains(":swapped="),
+            "the tail cut reports its own size: {lineage}"
+        );
+        let topo = child.state.topology().expect("child topology parses");
+        let hidden = topo
+            .nodes
+            .iter()
+            .filter(|n| n.kind == crate::graph::node::NodeKind::Hidden)
+            .count();
+        assert!(
+            hidden <= 4,
+            "child with {hidden} hidden nodes breaks the run cap: {lineage}"
+        );
+    }
+    assert!(
+        fired > 0,
+        "the configured operator never produced a child in 24 clocks"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// REGRESSION: a crossover child INHERITS its parents' feature split.

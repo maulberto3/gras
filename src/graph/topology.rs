@@ -312,6 +312,15 @@ impl CxReport {
     pub fn label(&self) -> String {
         format!("{}/{}", self.swaps, self.pairs)
     }
+
+    /// Re-derive `swaps`/`pairs` from [`Self::moved`] after the report is handed to the OTHER
+    /// reciprocal. With unequal tails the two children have different genomes, so the two scalars
+    /// cannot be carried across the flip; from provenance they can (`swaps` = slots that name a
+    /// donor, `pairs` = the child's hidden-node count).
+    pub fn recount(&mut self) {
+        self.swaps = self.moved.iter().filter(|slot| slot.is_some()).count();
+        self.pairs = self.moved.len();
+    }
 }
 
 /// The blueprint of a gras network: pure data, no tensors — **who exists**
@@ -1698,6 +1707,122 @@ impl Topology {
         None
     }
 
+    /// Crossover: the same matching-pivot gate as [`Self::cx_one_point_with_report`], but each
+    /// child takes the donor's WHOLE hidden tail instead of a same-length slice, so its node
+    /// count may differ from both parents'. The pair CONSERVES the parents' total
+    /// (`child + sibling == a + b`), and the run's own `min/max_hidden_num_nodes` are enforced
+    /// before either topology is touched: a cut that cannot land inside those bounds is declined,
+    /// never clamped after the fact.
+    pub fn cx_one_point_tail(a: &mut Topology, b: &mut Topology, rng: &mut Rng) -> bool {
+        Self::cx_one_point_tail_with_report(a, b, rng).is_some()
+    }
+
+    /// [`Self::cx_one_point_tail`] carrying the provenance the weights need: one entry per hidden
+    /// node of each child. `moved` names nodes of `b`, `moved_b` names nodes of `a` — the same
+    /// convention as the equal-length cut, so `provenance_transplant_map` needs no special case.
+    pub fn cx_one_point_tail_with_report(
+        a: &mut Topology,
+        b: &mut Topology,
+        rng: &mut Rng,
+    ) -> Option<CxReport> {
+        let ha: Vec<usize> = a
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.kind == NodeKind::Hidden)
+            .map(|(i, _)| i)
+            .collect();
+        let hb: Vec<usize> = b
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.kind == NodeKind::Hidden)
+            .map(|(i, _)| i)
+            .collect();
+
+        if ha.is_empty() || hb.is_empty() {
+            return None;
+        }
+
+        let (pivot_a, pivot_b) = Self::find_matching_node(a, b, rng)?;
+
+        // Both directions are sized BEFORE either topology is written. The cap trims the donor
+        // tail so the kept prefix + spliced tail still fits; a floor breach declines the cut.
+        let opts = a.options.clone();
+        let min_h = opts.min_hidden_num_nodes;
+        let max_h = opts.max_hidden_num_nodes.max(min_h);
+        let len_b = (hb.len() - pivot_b).min(max_h.saturating_sub(pivot_a));
+        let len_a = (ha.len() - pivot_a).min(max_h.saturating_sub(pivot_b));
+        if len_b == 0
+            || len_a == 0
+            || pivot_a + len_b < min_h
+            || pivot_b + len_a < min_h
+        {
+            debug!(
+                "cx_one_point_tail: pivot hidden[{}] <-> hidden[{}] falls outside {}..={}, declining",
+                pivot_a, pivot_b, min_h, max_h
+            );
+            return None;
+        }
+
+        // Snapshot both tails — genes AND their pre-splice indices — before either side is
+        // rewritten: `moved` must name the OTHER parent's NETWORK node, as the equal cut does.
+        let donor_tail: Vec<Node> = hb[pivot_b..pivot_b + len_b]
+            .iter()
+            .map(|&i| b.nodes[i].clone())
+            .collect();
+        let donor_slots: Vec<usize> = hb[pivot_b..pivot_b + len_b].to_vec();
+        let back_tail: Vec<Node> = ha[pivot_a..pivot_a + len_a]
+            .iter()
+            .map(|&i| a.nodes[i].clone())
+            .collect();
+        let back_slots: Vec<usize> = ha[pivot_a..pivot_a + len_a].to_vec();
+
+        Self::replace_hidden_tail(a, &ha, pivot_a, &donor_tail);
+        a.renumber_ids();
+        a.finalize();
+        Self::replace_hidden_tail(b, &hb, pivot_b, &back_tail);
+        b.renumber_ids();
+        b.finalize();
+
+        let mut moved = vec![None; pivot_a + len_b];
+        let mut moved_b = vec![None; pivot_b + len_a];
+        for (k, &slot) in donor_slots.iter().enumerate() {
+            moved[pivot_a + k] = Some(slot);
+        }
+        for (k, &slot) in back_slots.iter().enumerate() {
+            moved_b[pivot_b + k] = Some(slot);
+        }
+
+        debug!(
+            "cx_one_point_tail: pivot hidden[{}] <-> hidden[{}], swapped tails {} / {}",
+            pivot_a, pivot_b, len_b, len_a
+        );
+        Some(CxReport {
+            swaps: len_b,
+            pairs: moved.len(),
+            moved,
+            moved_b,
+        })
+    }
+
+    /// Replace every hidden node of `topo` from `pivot` onward with `tail`, leaving Input/Output
+    /// where they are. `hidden` is the PRE-splice index list, so `hidden[pivot]` is still the
+    /// insert point after the dropped nodes are removed (everything before it is kept, in order).
+    fn replace_hidden_tail(topo: &mut Topology, hidden: &[usize], pivot: usize, tail: &[Node]) {
+        let start = hidden[pivot];
+        let mut ordinal = 0usize;
+        topo.nodes.retain(|node| {
+            if node.kind == NodeKind::Hidden {
+                ordinal += 1;
+                ordinal <= pivot
+            } else {
+                true
+            }
+        });
+        topo.nodes.splice(start..start, tail.iter().cloned());
+    }
+
     /// Uniform crossover: per-node independent swap, requiring equal hidden counts.
     pub fn cx_uniform(
         a: &mut Topology,
@@ -1780,7 +1905,7 @@ pub const DEFAULT_HIDDEN_POOL: std::ops::RangeInclusive<usize> = 16..=64;
 /// a mask bit flips; a hidden node's activation / combine / standardize / width is re-drawn; a port
 /// activation moves; the wiring gene (`input_reach`) is re-drawn and its wires re-derived; or the
 /// dropout rate is re-drawn under the run's cap.
-pub const DEFAULT_TOPOLOGY_DRIFT: f32 = 0.05;
+pub const DEFAULT_TOPOLOGY_DRIFT: f32 = 0.1;
 
 /// Parse a recorded (or user-given) feature-split spelling: `"random"`, `"exclusive"`,
 /// `"chunks"`, `"crossover"` (with `"inherited"` kept for old records), or the `"split_*"` wire
@@ -3013,6 +3138,71 @@ mod finalize_order_tests {
             rep.moved.iter().flatten().count(),
             rep.moved_b.iter().flatten().count(),
             "one swap moves one node on each side"
+        );
+    }
+
+    /// The unequal cut REDISTRIBUTES size instead of inflating it: the two children add up to the
+    /// parents exactly, and neither leaves the run's own bounds — a cut that cannot land inside
+    /// them is declined, never clamped into a graph the config forbids.
+    #[test]
+    fn cx_one_point_tail_conserves_size_and_respects_the_bounds() {
+        // Narrow port ranges so the pivot gate actually finds matches, and a fresh
+        // `topology_seed` per iteration so the two bodies are not the same two every time.
+        let base = TopologyOptions {
+            min_hidden_num_nodes: 2,
+            max_hidden_num_nodes: 6,
+            min_hidden_inputs_per_node: 1,
+            max_hidden_inputs_per_node: 3,
+            min_hidden_outputs_per_node: 1,
+            max_hidden_outputs_per_node: 3,
+            ..TopologyOptions::default()
+        };
+        let opts = |seed: u64| TopologyOptions {
+            topology_seed: seed as usize,
+            ..base.clone()
+        };
+        let hidden =
+            |t: &Topology| t.nodes.iter().filter(|n| n.kind == NodeKind::Hidden).count();
+        let mut fired = 0usize;
+        for seed in 1..=40u64 {
+            let mut a = Topology::new(seed as usize * 2, Some(opts(seed * 2)));
+            a.create_random_hidden_nodes(3);
+            a.finalize();
+            let mut b = Topology::new(seed as usize * 2 + 1, Some(opts(seed * 2 + 1)));
+            b.create_random_hidden_nodes(5);
+            b.finalize();
+            let (before_a, before_b) = (hidden(&a), hidden(&b));
+            if let Some(rep) =
+                Topology::cx_one_point_tail_with_report(&mut a, &mut b, &mut Rng::with_seed(seed))
+            {
+                fired += 1;
+                let (after_a, after_b) = (hidden(&a), hidden(&b));
+                assert_eq!(
+                    after_a + after_b,
+                    before_a + before_b,
+                    "the pair conserves the parents' total"
+                );
+                assert!(
+                    after_a >= 2 && after_b >= 2,
+                    "both children clear the floor: {after_a}, {after_b}"
+                );
+                assert!(
+                    after_a <= 6 && after_b <= 6,
+                    "both children stay under the cap: {after_a}, {after_b}"
+                );
+                assert_eq!(rep.moved.len(), after_a, "one slot per hidden node of `a`");
+                assert_eq!(rep.moved_b.len(), after_b, "one slot per hidden node of `b`");
+                assert_eq!(rep.label(), format!("{}/{}", rep.swaps, after_a));
+                assert_eq!(
+                    rep.moved.iter().flatten().count(),
+                    rep.swaps,
+                    "every spliced gene names the donor node it came from"
+                );
+            }
+        }
+        assert!(
+            fired > 0,
+            "no seed left a matching pivot, so this test proved nothing"
         );
     }
 

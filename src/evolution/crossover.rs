@@ -1,6 +1,6 @@
 //! Crossover operators — strategies for combining two parent topologies.
 
-/// The two-parent crossover operators, drawn from `crossover_ops_pool` (empty ⇒ both)
+/// The two-parent crossover operators, drawn from `crossover_ops_pool` (empty ⇒ every variant)
 /// per attempt; parent A's post-swap body becomes the child.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CrossoverOp {
@@ -8,6 +8,12 @@ pub enum CrossoverOp {
     OnePoint,
     /// Per-node independent swap (requires equal hidden-node counts).
     Uniform,
+    /// Same pivot gate as [`Self::OnePoint`], but each child takes the donor's WHOLE hidden tail
+    /// instead of a same-length slice, so its node count can differ from both parents'. The two
+    /// children conserve the parents' total (`child + sibling == a + b`), so sizes are
+    /// redistributed rather than inflated, and the run's `min/max_hidden_num_nodes` bounds are
+    /// enforced before either topology is written.
+    OnePointTail,
 }
 
 impl CrossoverOp {
@@ -15,7 +21,7 @@ impl CrossoverOp {
     /// binary, so both return 2 (the engine derives parent count
     pub fn required_parents(&self) -> usize {
         match self {
-            CrossoverOp::OnePoint | CrossoverOp::Uniform => 2,
+            CrossoverOp::OnePoint | CrossoverOp::Uniform | CrossoverOp::OnePointTail => 2,
         }
     }
 }
@@ -26,6 +32,7 @@ impl std::fmt::Display for CrossoverOp {
         f.write_str(match self {
             CrossoverOp::OnePoint => "one_point",
             CrossoverOp::Uniform => "uniform",
+            CrossoverOp::OnePointTail => "one_point_tail",
         })
     }
 }
@@ -38,9 +45,32 @@ impl TryFrom<&str> for CrossoverOp {
         match s.to_lowercase().as_str() {
             "one_point" | "onepoint" => Ok(CrossoverOp::OnePoint),
             "uniform" => Ok(CrossoverOp::Uniform),
+            "one_point_tail" | "onepointtail" => Ok(CrossoverOp::OnePointTail),
             other => Err(format!(
-                "unknown crossover op '{other}' (use \"one_point\" or \"uniform\")"
+                "unknown crossover op '{other}' (use \"one_point\", \"uniform\" or \"one_point_tail\")"
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CrossoverOp;
+
+    /// The wire name is what `engine.json` records and what a resume parses back, so the
+    /// spelling has to round-trip — including the no-underscore alias.
+    #[test]
+    fn tail_operator_round_trips_its_wire_name() {
+        assert_eq!(CrossoverOp::OnePointTail.to_string(), "one_point_tail");
+        assert_eq!(
+            CrossoverOp::try_from("one_point_tail").unwrap(),
+            CrossoverOp::OnePointTail
+        );
+        assert_eq!(
+            CrossoverOp::try_from("OnePointTail").unwrap(),
+            CrossoverOp::OnePointTail
+        );
+        assert_eq!(CrossoverOp::OnePointTail.required_parents(), 2);
+        assert!(CrossoverOp::try_from("two_point").is_err());
     }
 }
