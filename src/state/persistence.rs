@@ -43,7 +43,7 @@ pub struct ConfigSnapshot {
     /// Top-k live nets saved as champions at stop.
     #[serde(default)]
     pub champion_count: usize,
-    /// Crossover operator pool (`"one_point"`/`"uniform"`); empty ⇒ both.
+    /// Crossover operator pool (`"one_point"`/`"uniform"`/`"one_point_tail"`); empty ⇒ all three.
     pub crossover_ops_pool: Vec<String>,
     /// Crossover parent-selection method, as its `Display` label (`"roulette"` /
     /// `"tournament(size=3)"`).
@@ -82,6 +82,11 @@ pub struct ConfigSnapshot {
     pub selection_metrics: Vec<crate::utils::fitness::SelectionMetric>,
     /// Device the run executed on (`"cpu"` | `"cuda:0"`).
     pub device: String,
+    /// Weight precision the nets were built at (`"f32"` | `"bf16"`). Empty on a
+    /// header written before the knob — those runs were f32, and the resume path
+    /// reads `""` as exactly that.
+    #[serde(default)]
+    pub precision: String,
     /// Whether the lossless per-step `metrics.csv` was written.
     pub csv_export: bool,
     /// Whether optimizer state rode the checkpoint (see `RaceConfig::save_optim`).
@@ -211,6 +216,7 @@ impl ConfigSnapshot {
                 "cpu"
             }
             .to_string(),
+            precision: cfg.precision.label().to_string(),
             csv_export: cfg.run.csv_export,
             save_optim: cfg.run.save_optim,
             save_weights_at_stop: cfg.run.save_weights_at_stop,

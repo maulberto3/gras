@@ -39,7 +39,8 @@ impl RaceConfigBuilder {
         self
     }
 
-    /// Crossover operator pool, drawn uniformly per attempt; empty (default) ⇒ both.
+    /// Crossover operator pool, drawn uniformly per attempt; empty (default) ⇒ all three.
+    /// `"one_point_tail"` is the whole-tail splice that may change the child's node count.
     /// Takes owned or borrowed strings.
     pub fn set_crossover_ops_pool<I, S>(mut self, ops: I) -> Self
     where

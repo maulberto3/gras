@@ -103,7 +103,7 @@ A vacated slot does not stay empty. There are two ways in:
 - **Crossover** draws two parents and builds a child from them. The default draw
   is fitness-proportionate roulette, so stronger nets are more likely to be
   picked but nothing is locked out. The fitter parent is the base by default,
-  and inherited genes can drift slightly (`drift_prob = 0.05`). If the two parents
+  and inherited genes can drift slightly (`drift_prob = 0.1`). If the two parents
   cannot be combined, the roll is a no-op — a failed crossover never inserts a
   random net.
 - **Mutation** inserts a fresh random immigrant, built from the configured
@@ -119,8 +119,8 @@ race.
 ### Layer 5 — Now tickets: not everyone trains every clock
 
 Here is the layer that changed the old picture. By default, a live net is not
-guaranteed an update on a given clock. It gets a **training ticket** with a
-probability between 0.25 and 0.75, scaled by how well it ranks and how few
+guaranteed an update on a given clock. It gets a **training ticket** with some
+probability, scaled by how well it ranks and how few
 updates it has had. The default ticket pays the fittest net that has trained
 least — the promising newcomer gets the floor time, the comfortable leader
 sometimes rests.

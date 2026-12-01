@@ -111,8 +111,8 @@ pub struct PyRaceConfig {
     /// K for `crossover_selection="tournament"`; small K is mild pressure.
     #[pyo3(get, set)]
     pub tournament_size: usize,
-    /// Which mixing methods a crossover attempt draws from: `"one_point"` and/or
-    /// `"uniform"`. Empty (the default) means both, drawn uniformly.
+    /// Which mixing methods a crossover attempt draws from: `"one_point"`, `"uniform"`
+    /// and/or `"one_point_tail"`. Empty (the default) means all three, drawn uniformly.
     #[pyo3(get, set)]
     pub crossover_ops_pool: Vec<String>,
     /// Crossover turnover as a share of the live population per clock.
