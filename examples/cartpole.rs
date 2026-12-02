@@ -190,10 +190,13 @@ fn trainer(
     acting: (ActionRule, f32),
     eval_acting: ActionRule,
     challenge_prob: f32,
+    optimizer: gras::trainer::OptimizerKind,
 ) -> Reinforce<CartPole> {
     Reinforce::new(CartPole::new(0.0, 0.0), device)
         .with_learning_rate(LEARNING_RATE)
         .with_grad_clip(GRAD_CLIP)
+        // The update rule itself: Adam by default, any `--optimizer` name by request.
+        .with_optimizer(optimizer)
         .with_matches_per_step(MATCHES_PER_STEP)
         .with_eval_matches_per_step(EVAL_MATCHES_PER_STEP)
         // Per-CLOCK exam (the flag's default): fresh shared starts each clock; `false` restores the era exam.
@@ -284,6 +287,10 @@ struct Cli {
     /// Every engine knob shared with the other example (`examples/common/mod.rs`).
     #[command(flatten)]
     engine: EngineArgs,
+
+    /// The trainer-side knobs both examples agree on (`--optimizer`).
+    #[command(flatten)]
+    train: common::TrainerArgs,
 
     /// Candidates one mutation may spend clearing the floor; the most novel refusal is taken anyway.
     #[arg(
@@ -570,6 +577,7 @@ fn main() {
         acting,
         eval_acting,
         cli.challenge_prob,
+        cli.train.kind(),
     );
 
     // `--resume` continues a recorded run (its record wins); `--run-dir` names where a fresh one writes.

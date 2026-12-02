@@ -14,7 +14,7 @@ use gras::engine::config::{LogLevel, Precision};
 use gras::prelude::*;
 use std::path::Path;
 
-use crate::common::{EngineArgs, bar_reached, engine_config, no_bar};
+use crate::common::{EngineArgs, TrainerArgs, bar_reached, engine_config, no_bar};
 use gras::engine::clock::stop::Plateau;
 
 /// `EngineArgs` is a `clap::Args` (a fragment), not a `Parser` (a command) — flatten it
@@ -239,6 +239,37 @@ fn the_no_change_stop_is_armed_in_either_direction() {
 /// Precision defaults to f32: the examples must never change a run's arithmetic
 /// unless the user asked. (The engine's default is the same value; this pins the
 /// parse — a typo'd `default_value` would silently move every example run to bf16.)
+/// `--optimizer` must mean the SAME thing to `clap` and to `OptimizerKind::parse`: a name
+/// the CLI accepts but the crate rejects would silently fall back to Adam, and the run's
+/// `engine.json` would then disagree with the flag the user typed.
+#[test]
+fn optimizer_flag_names_the_trainers_update_rule() {
+    #[derive(Parser)]
+    struct TrainCli {
+        #[command(flatten)]
+        train: TrainerArgs,
+    }
+
+    let default = TrainCli::try_parse_from(["t"]).expect("the default must parse");
+    assert_eq!(default.train.kind(), gras::trainer::OptimizerKind::Adam);
+
+    for name in gras::trainer::OptimizerKind::NAMES {
+        let cli = TrainCli::try_parse_from(["t", "--optimizer", name]).expect(name);
+        let kind = cli.train.kind();
+        assert_eq!(kind.label(), *name, "`--optimizer {name}` must round-trip");
+        assert_eq!(
+            gras::trainer::OptimizerKind::parse(name),
+            Some(kind),
+            "`{name}` must parse identically in the CLI and in the crate"
+        );
+    }
+
+    assert!(
+        TrainCli::try_parse_from(["t", "--optimizer", "adamw2"]).is_err(),
+        "a typo must be refused by the CLI, not silently fall back to Adam"
+    );
+}
+
 #[test]
 fn precision_defaults_to_f32() {
     let cfg = config_from(&[]);
