@@ -970,6 +970,10 @@ impl CoreEngine {
             // `engine.json`: the split, recovery, breeding gates, ranking terms, stop
             // conditions, artifacts and inheritance.
             manifest.extend(semantic_rows(&self.config));
+            // Emit in READING order, not construction order: these rows arrive from three
+            // producers (the identity vec, the gates loop, `semantic_rows`), and a topic's
+            // knobs must not end up split between the top and the bottom of the card.
+            let manifest = in_reading_order(manifest);
             crate::utils::cfy::emit(&crate::utils::cfy::card(
                 "Run manifest",
                 &crate::utils::cfy::kv(&manifest),
@@ -1913,6 +1917,86 @@ fn diff_json(path: &str, a: &serde_json::Value, b: &serde_json::Value, out: &mut
 /// `on` / `off`, the manifest's spelling for a boolean knob.
 fn on_off(v: bool) -> &'static str {
     if v { "on" } else { "off" }
+}
+
+/// The manifest's reading order, topic by topic: identity → run shape → ranking →
+/// lottery → crossover → mutation → population → topology → stops → artifacts.
+///
+/// Rows are BUILT in three separate places (the identity vec, the gates loop, and
+/// [`semantic_rows`]); this list is what keeps one subject together on the card —
+/// `crossover_turnover` and `crossover_cull_policy` are one topic and must sit
+/// beside each other, not ten rows apart. A name this list does not carry keeps
+/// its construction position AFTER the named rows, so a new row can be added
+/// without touching the order and is never silently dropped.
+const MANIFEST_ORDER: &[&str] = &[
+    // identity — what run this is
+    "run_id",
+    "run_name",
+    "seed",
+    "pid",
+    "mode",
+    "build",
+    // run shape — how long it runs and how rows are split
+    "pop_size",
+    "max_steps",
+    "checkpoint_every",
+    "eval_share",
+    // ranking — what the score IS
+    "fitness",
+    "mean_type",
+    "smoothing_window (K)",
+    "policy_scoped_fitness",
+    "selection metrics",
+    "informative metrics",
+    // the training lottery — what gets to train
+    "train_merit_learn_only",
+    "train_merit_p_min (p_min)",
+    "train_merit_p_max (p_max)",
+    "train_ticket",
+    "lottery tilt",
+    "recovery",
+    // crossover — one topic, five rows, adjacent
+    "crossover_turnover",
+    "crossover_selection",
+    "crossover_cull_policy",
+    "crossover_probation_steps",
+    "crossover_fitter_base",
+    // mutation — the same, for the immigrant roll
+    "mutate_turnover",
+    "mutation_cull_policy",
+    "probation_steps",
+    "mutation_novelty",
+    // population — seats, saves, the opening shield
+    "champion_count",
+    "champion_save",
+    "init_probation_steps",
+    // topology and tensor shape
+    "feature_split_pool",
+    "topology drift",
+    "input_dim",
+    "output_dim",
+    "batch_size",
+    "dropout",
+    // stops
+    "plateau stop",
+    "custom stop",
+    // what lands on disk
+    "artifacts",
+    "inheritance",
+];
+
+/// Stable-sort manifest rows into [`MANIFEST_ORDER`]: named rows first in the declared
+/// order, unnamed rows after them in the order they were built.
+fn in_reading_order(rows: Vec<(String, String)>) -> Vec<(String, String)> {
+    let rank = |key: &str| {
+        MANIFEST_ORDER
+            .iter()
+            .position(|name| *name == key)
+            .unwrap_or(usize::MAX)
+    };
+    let mut rows = rows;
+    rows.sort_by_key(|(key, _)| rank(key));
+    rows
 }
 
 /// Run-level rows the identity block does not carry but which change what a run
