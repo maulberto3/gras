@@ -182,6 +182,7 @@ not enough to search. The examples set their own, much larger budgets.
 | **roll** | one replacement slot, crossover or mutation |
 | **ticket** | permission to take the clock's weight update |
 | **champion** | a top-ranked net saved for the next run |
+| **precision** | the width nets are built at: `f32` (default) or `bf16`, recorded with the run |
 
 ## Why gras?
 
@@ -194,7 +195,11 @@ not enough to search. The examples set their own, much larger budgets.
   node is refused because it carries no new tensor.
 - **No generation boundaries.** Replacement happens on the clock, not at the end
   of an epoch, so a weak net does not occupy a seat for a whole generation.
-- **Reproducible by design.** Seed + config + the same code ⇒ the same run.
+- **Reproducible by design.** Seed + config + the same code ⇒ the same run. That is also
+  why the arithmetic width is a recorded decision, not an ambient one: `precision` is
+  `f32` (the default) or `bf16`, every net, every saved weight tensor and `engine.json`
+  carry it, losses and metrics stay `f32`, and a resume rebuilds at the recorded width
+  instead of adopting another one from the caller.
 - **Your learning loop, our search loop.** Bring the loss, optimizer,
   environment and fitness; the crate owns culling, births, bookkeeping and
   reporting around them.
