@@ -83,6 +83,7 @@ examples/main.rs
 !/examples/common/
 !/examples/cartpole.rs
 !/examples/mnist.rs
+!/examples/transformer.rs
 !/examples/parallel_scope.rs
 !/examples/python/
 

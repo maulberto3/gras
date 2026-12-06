@@ -317,6 +317,39 @@ impl NodeBodyGene {
             Self::Attn { heads } => Some(*heads),
         }
     }
+
+    /// Force this gene onto a shape `width` can actually build, or fall back to `Linear`.
+    ///
+    /// eli5: attention cuts the width into equal heads and rope needs an even slice
+    /// per head. A drifted width can break either rule, so this is the ONE place
+    /// that says what a broken pair becomes — founders, drift and JSON load all
+    /// call it instead of each inventing a fallback.
+    ///
+    /// Repair ladder: the asked-for count → half of it → … → 1 → `Linear` (an odd
+    /// width has no slice rope can rotate, so it stays linear).
+    pub fn repaired_for_width(&self, width: usize) -> Self {
+        let Self::Attn { heads } = *self else {
+            return Self::Linear;
+        };
+        // Unknown width (a blueprint that defers to the graph default): keep the gene,
+        // the build will resolve the real width and fail loudly if it cannot.
+        if width == 0 {
+            return *self;
+        }
+        let usable = |h: usize| h > 0 && width % h == 0 && (width / h) % 2 == 0;
+        let mut h = heads.max(1);
+        while h > 1 {
+            if usable(h) {
+                return Self::Attn { heads: h };
+            }
+            h /= 2;
+        }
+        if usable(1) {
+            Self::Attn { heads: 1 }
+        } else {
+            Self::Linear
+        }
+    }
 }
 
 /// A node in the computational graph: receives tensors, transforms them,
@@ -517,6 +550,22 @@ mod tests {
     use super::*;
     use crate::graph::topology::{Topology, TopologyOptions};
     use proptest::prelude::*;
+
+    /// The ONE repair rule for attention genes: divide the width, even slice, else step
+    /// down the head count; an odd width cannot host rope at all and stays linear.
+    #[test]
+    fn an_attention_gene_is_repaired_to_a_split_the_width_can_run() {
+        let attn = |heads| NodeBodyGene::Attn { heads };
+        // 8 and 4 are a clean split, and 8 ÷ 2 is the sane cut of a greedy 8-head ask.
+        assert_eq!(attn(4).repaired_for_width(8), attn(4));
+        assert_eq!(attn(8).repaired_for_width(8), attn(4));
+        // 6 ÷ 2 is 3 — an odd slice rope cannot rotate, so the count halves.
+        assert_eq!(attn(2).repaired_for_width(6), attn(1));
+        // 7 is odd: no head count gives an even slice, so the node stays dense.
+        assert_eq!(attn(2).repaired_for_width(7), NodeBodyGene::Linear);
+        // A dense gene is already legal and must never be promoted.
+        assert_eq!(NodeBodyGene::Linear.repaired_for_width(8), NodeBodyGene::Linear);
+    }
 
     #[test]
     fn new_pool_ops_are_numerically_sound() {

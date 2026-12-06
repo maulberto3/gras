@@ -306,19 +306,16 @@ impl Network {
                             node.id
                         )));
                     }
-                    if in_dim != out_dim {
-                        return Err(flodl::tensor::TensorError::new(&format!(
-                            "hidden_attn on node n{}: width must be unchanged ({in_dim} -> {out_dim})",
-                            node.id
-                        )));
-                    }
                     let seq_len = graph.options.seq_len.ok_or_else(|| {
                         flodl::tensor::TensorError::new(&format!(
                             "hidden_attn on node n{}: set TopologyOptions::seq_len, the rope/mask tables are sized from it",
                             node.id
                         ))
                     })?;
+                    // The body owns its `in -> d` adapter, so a node wired at ANY
+                    // input width can still attend (see `AttnBody::proj`).
                     let mut body = AttnBody::new(
+                        in_dim as i64,
                         out_dim as i64,
                         heads,
                         seq_len as i64,

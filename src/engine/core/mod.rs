@@ -428,6 +428,8 @@ impl CoreEngine {
                 combine_op_pool: config.topology.combine_op_pool.clone(),
                 activation_pool: config.topology.activation_pool.clone(),
                 standardize_op_pool: config.topology.standardize_op_pool.clone(),
+                body_pool: config.topology.body_pool.clone(),
+                heads_pool: config.topology.heads_pool.clone(),
                 informative_metrics: metrics.clone(),
                 max_steps: config.stop.max_steps,
                 // Legacy key, EVAL share (see `DEFAULT_EVAL_SHARE`):
@@ -1683,6 +1685,8 @@ impl CoreEngine {
         config.topology.combine_op_pool = header.combine_op_pool.clone();
         config.topology.activation_pool = header.activation_pool.clone();
         config.topology.standardize_op_pool = header.standardize_op_pool.clone();
+        config.topology.body_pool = header.body_pool.clone();
+        config.topology.heads_pool = header.heads_pool.clone();
         // The metric set comes from the RECORD: a resume that drops a metric appends
         // `history.csv` rows one column short of its own header.
         config.ranking.metrics = header

@@ -652,9 +652,33 @@ impl Topology {
         // Step 8: trim_ports — drop ports nothing uses and renumber the rest
         self.trim_orphaned_ports();
 
+        // Step 8b: keep only the bodies the FINAL wiring can run
+        self.repair_bodies();
+
         // Step 9: verify — validate the final wiring
         if let Err(e) = self.validate() {
             panic!("finalize validation failed: {e}\n{self:?}");
+        }
+    }
+
+    /// Step 8b: keep only the bodies the final wiring can actually run.
+    ///
+    /// eli5: the time axis is fixed when the blueprint is drawn, but the width a node
+    /// ends up with is only final once the wiring is — so the gene's width-dependent
+    /// checks (heads must divide it, the slice must be even) are settled HERE, the
+    /// moment both numbers are known, and never again.
+    fn repair_bodies(&mut self) {
+        // An unknown input width (a bare blueprint) makes every width a guess: leave
+        // the genes alone and let the build say what is wrong.
+        if self.options.input_dim.is_none() {
+            return;
+        }
+        let dims = self.node_dims();
+        for (node, &(_, out_dim)) in self.nodes.iter_mut().zip(dims.iter()) {
+            if node.kind != NodeKind::Hidden || node.body.is_linear() {
+                continue;
+            }
+            node.body = node.body.repaired_for_width(out_dim);
         }
     }
 
@@ -1310,7 +1334,17 @@ impl Topology {
         for (node, &(in_dim, out_dim)) in self.nodes.iter().zip(&dims) {
             total += match node.body {
                 NodeBodyGene::Linear => in_dim * out_dim + out_dim,
-                NodeBodyGene::Attn { .. } => 4 * (in_dim * out_dim) + 4 * out_dim,
+                // The four `d -> d` projections, plus the `in -> d` adapter the body
+                // carries when the node's wires arrive at another width.
+                NodeBodyGene::Attn { .. } => {
+                    4 * (in_dim * out_dim)
+                        + 4 * out_dim
+                        + if in_dim == out_dim {
+                            0
+                        } else {
+                            in_dim * out_dim + out_dim
+                        }
+                }
             };
         }
         total

@@ -7,11 +7,10 @@
 //! cache. Nothing about the engine is special-cased for language — the only
 //! differences are the data shape, the loss, and the width.
 //!
-//! Status: this is N5 of the attention plan — the BASELINE. Every net is the
-//! historical `Linear` body, so it sees one character at a time and cannot use
-//! context. `hidden_attn` exists in the crate and is proven by
-//! `tests`/`graph::golden`, but the search does not draw it yet (that is N6). The
-//! curves printed here are what attention has to beat.
+//! Status: both runs are here. With `--body-pool linear` (the default) every net is
+//! the historical dense body — one character at a time, no context: the baseline.
+//! With `--body-pool linear,attn` the race may also draw a `hidden_attn` node, so
+//! the search itself decides whether a net looks across time.
 
 // eli5: the shared CLI module carries helpers the other example uses; this one
 // only needs its structs. Allow the unused-fn warning instead of forking the file.
@@ -89,6 +88,30 @@ struct Cli {
     #[arg(long, value_name = "N", default_value_t = 3, help_heading = "Search space")]
     nodes_max: usize,
 
+    /// Bodies a hidden node may be born with: `linear` (the historical dense layer)
+    /// and `attn` (multi-head self-attention over the token axis).
+    /// eli5: this is the switch the whole feature exists for — with both names here,
+    /// the race itself decides whether a node looks across time.
+    #[arg(
+        long,
+        value_name = "NAMES",
+        value_delimiter = ',',
+        default_value = "linear",
+        help_heading = "Search space"
+    )]
+    body_pool: Vec<String>,
+
+    /// Head counts an `attn` draw picks from. A count the node's width cannot split
+    /// evenly (with an even slice per head) is repaired, and an odd width stays dense.
+    #[arg(
+        long,
+        value_name = "N",
+        value_delimiter = ',',
+        default_value = "4",
+        help_heading = "Search space"
+    )]
+    heads_pool: Vec<usize>,
+
     /// Dropout applied when building a net.
     #[arg(long, value_name = "P", default_value_t = 0.0, help_heading = "Search space")]
     dropout: f32,
@@ -160,6 +183,10 @@ fn main() {
     // eli5: with `V -> V`, input and output widths are equal, which would switch on
     // the whole-graph recurrence sweep — an extra pass nobody asked for.
     config.topology.options.recur = false;
+    // The BODY pool: which transform a hidden node may get. `linear` alone keeps the
+    // historical nets, so a run without `--body-pool attn` reproduces what it always was.
+    config.topology.body_pool = cli.body_pool.clone();
+    config.topology.heads_pool = cli.heads_pool.clone();
 
     let engine = match &cli.engine.resume {
         Some(dir) => TabularEngine::resume_from(dir.clone(), fitness, trainer).map(|mut engine| {

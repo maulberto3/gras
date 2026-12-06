@@ -244,6 +244,15 @@ pub struct TopologyConfig {
     pub activation_pool: Vec<String>,
     /// Standardize-op pool (empty ⇒ all known ops).
     pub standardize_op_pool: Vec<String>,
+    /// BODY pool a hidden node's transform is drawn from: `linear` (the historical
+    /// `x·W + b`) and `attn` (multi-head self-attention + rope, `d -> d`).
+    ///
+    /// eli5: empty means `[linear]`, NOT "all" — attention is opt-in, because it needs a
+    /// `seq_len` to size its tables and it changes what a single node can see.
+    pub body_pool: Vec<String>,
+    /// Head-count pool an `attn` draw picks from (empty ⇒ `[2, 4]`). A count the node's
+    /// width cannot split evenly is repaired; an odd width falls back to `linear`.
+    pub heads_pool: Vec<usize>,
     /// Topology template (input/output dims, hidden node ranges, dropout, etc.) shared by every individual in the run.
     pub options: crate::graph::topology::TopologyOptions,
 }
@@ -258,6 +267,8 @@ impl Default for TopologyConfig {
             drift_prob: DEFAULT_TOPOLOGY_DRIFT,
             activation_pool: Vec::new(),
             standardize_op_pool: Vec::new(),
+            body_pool: Vec::new(),
+            heads_pool: Vec::new(),
             options: crate::graph::topology::TopologyOptions::default(),
         }
     }
@@ -650,6 +661,12 @@ impl RaceConfig {
         super::founding::pool::resolve::<super::founding::pool::StandardizePool>(self)
     }
 
+    /// Resolve the body pool — one `bool` per entry, `true` = attention.
+    /// [`RaceConfig::resolved_activation_pool`].
+    pub fn resolved_body_pool(&self) -> Result<Vec<bool>, String> {
+        super::founding::pool::resolve::<super::founding::pool::BodyPool>(self)
+    }
+
     /// Check every NAME-based pool once, before a single net is drawn.
     pub fn validate_search_pools(&self) -> Result<(), String> {
         let errors: Vec<String> = [
@@ -658,6 +675,7 @@ impl RaceConfig {
             super::founding::pool::error::<super::founding::pool::CombineOpPool>(self),
             super::founding::pool::error::<super::founding::pool::StandardizePool>(self),
             super::founding::pool::error::<super::founding::pool::FeatureSplitPool>(self),
+            super::founding::pool::body_error(self),
         ]
         .into_iter()
         .flatten()

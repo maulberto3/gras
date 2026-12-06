@@ -44,6 +44,10 @@ fn draw_topology(config: &RaceConfig, run_seed: u64, ordinal: usize) -> Topology
             node.activation = activation[rng.usize(0..activation.len())];
             node.combine_op = Some(combine[rng.usize(0..combine.len())]);
             node.standardize = Some(standardize[rng.usize(0..standardize.len())]);
+            // BODY gene: what this node DOES to its inputs. Drawn after the width
+            // because attention has to split the width it will actually run at.
+            node.body =
+                crate::engine::founding::pool::draw_body_gene(config, node.hidden_dim.unwrap_or(0), &mut rng);
         }
     }
     graph.refresh_labels();
@@ -305,6 +309,60 @@ mod tests {
         assert!(
             differing > 0,
             "every port mirrored its node gene — the fill never ran"
+        );
+    }
+
+    /// Default pool ⇒ the historical body, so every run recorded before the body gene
+    /// existed reproduces its population exactly.
+    #[test]
+    fn founders_are_linear_unless_attention_is_asked_for() {
+        let cfg = tiny_config(4);
+        for node in initial_population(&cfg, 42)
+            .iter()
+            .flat_map(|t| t.nodes.iter())
+            .filter(|n| n.kind == NodeKind::Hidden)
+        {
+            assert!(
+                node.body.is_linear(),
+                "an empty body pool must draw the dense body"
+            );
+        }
+    }
+
+    /// With attention in the pool, every drawn `attn` gene is a split its width can
+    /// actually run: heads divide the width and the per-head slice is even (rope).
+    #[test]
+    fn an_attn_pool_draws_only_splits_the_width_can_run() {
+        let mut cfg = tiny_config(6);
+        cfg.topology.options.seq_len = Some(8);
+        cfg.topology.body_pool = vec!["attn".to_string()];
+        cfg.topology.hidden_dim_pool = Some(8..=8);
+        let mut seen = 0usize;
+        for node in initial_population(&cfg, 42)
+            .iter()
+            .flat_map(|t| t.nodes.iter())
+            .filter(|n| n.kind == NodeKind::Hidden)
+        {
+            let heads = node.body.heads().expect("the pool asked for attention");
+            assert_eq!(8 % heads, 0, "{heads} heads cannot split 8");
+            assert_eq!(8 / heads % 2, 0, "rope needs an even slice per head");
+            seen += 1;
+        }
+        assert!(seen > 0, "the draw produced no hidden node to inspect");
+    }
+
+    /// Attention sizes its tables from `seq_len`; a pool that can draw it on a run
+    /// without one is refused BEFORE a single net is built.
+    #[test]
+    fn attention_without_a_time_axis_is_refused_up_front() {
+        let mut cfg = tiny_config(4);
+        cfg.topology.body_pool = vec!["attn".to_string()];
+        let err = cfg
+            .validate_search_pools()
+            .expect_err("attention without seq_len must not start");
+        assert!(
+            err.contains("seq_len"),
+            "the refusal must name the missing knob, got {err}"
         );
     }
 

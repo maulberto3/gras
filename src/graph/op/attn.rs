@@ -17,7 +17,7 @@
 //!    `TopologyOptions::seq_len`, so a different time axis is a loud error, not
 //!    a silent reshape.
 
-use flodl::nn::{Module, Parameter};
+use flodl::nn::{Linear, Module, Parameter};
 use flodl::nn::{MultiheadAttention, rope::RotaryEmbedding};
 use flodl::tensor::{Result, Tensor};
 use flodl::{DType, Device, TensorOptions, Variable};
@@ -29,6 +29,15 @@ pub struct AttnBody {
     /// Q/K/V/out projections plus the rope table (the table is a buffer, not a
     /// parameter, so it is never exported).
     attn: MultiheadAttention,
+    /// `in -> d` adapter, present only when the node's wires arrive at a width other
+    /// than `d`.
+    ///
+    /// eli5: attention keeps the width it is given, but in a random net a node's
+    /// inputs can be any width (92 characters, an 8-wide neighbour). Rather than
+    /// refusing to be an attention node there, the body buys itself a plain dense
+    /// layer in front — the rerun of the plan's hand-built `V -> d` projection, now
+    /// owned by the body so the search never has to wire one.
+    proj: Option<Linear>,
     /// `[T, T]`, 1.0 ABOVE the diagonal = "not allowed to look here".
     mask: Tensor,
     /// Time axis this body was built for.
@@ -40,11 +49,13 @@ pub struct AttnBody {
 }
 
 impl AttnBody {
-    /// Build for width `d`, `heads` heads, and a time axis of `seq_len`.
+    /// Build for an input width `in_dim`, width `d`, `heads` heads, and a time axis
+    /// of `seq_len`. `in_dim != d` adds the `in_dim -> d` adapter.
     ///
     /// eli5: every rejection here is a misconfiguration that would otherwise
     /// surface as a shape error in the middle of a race — say it at build time.
     pub fn new(
+        in_dim: i64,
         d: i64,
         heads: usize,
         seq_len: i64,
@@ -85,6 +96,12 @@ impl AttnBody {
 
         let attn = MultiheadAttention::on_device(d, heads as i64, device)?
             .rotary(RotaryEmbedding::on_device(head_dim, seq_len, device)?)?;
+        // The adapter is the ONLY way a differently-wired node can still attend.
+        let proj = if in_dim == d {
+            None
+        } else {
+            Some(Linear::on_device(in_dim, d, device)?)
+        };
         let opts = TensorOptions {
             dtype,
             device,
@@ -95,6 +112,7 @@ impl AttnBody {
 
         Ok(AttnBody {
             attn,
+            proj,
             mask,
             seq_len,
             embed_dim: d,
@@ -143,8 +161,17 @@ impl AttnBody {
         self.seq_len
     }
 
-    /// Self-attention over `[batch, T, d]`, causal.
+    /// Self-attention over `[batch, T, in_dim]`, causal; returns `[batch, T, d]`.
     pub fn forward(&self, x: &Variable) -> Result<Variable> {
+        // The adapter first, so every check below sees the width the tables are for.
+        let projected;
+        let x = match &self.proj {
+            Some(proj) => {
+                projected = proj.forward(x)?;
+                &projected
+            }
+            None => x,
+        };
         let shape = x.data().shape();
         if shape.len() != 3 {
             return Err(flodl::tensor::TensorError::new(&format!(
@@ -168,12 +195,19 @@ impl AttnBody {
         self.attn.forward_ext(x, x, x, Some(&self.mask))
     }
 
-    /// The four projections' weights and biases, in `q, k, v, out` order.
+    /// The adapter's weight/bias (when present), then the four projections in
+    /// `q, k, v, out` order — one order for export, import, copy and seeding.
     pub fn parameters(&self) -> Vec<Parameter> {
-        self.attn.parameters()
+        let mut out = match &self.proj {
+            Some(proj) => proj.parameters(),
+            None => Vec::new(),
+        };
+        out.extend(self.attn.parameters());
+        out
     }
 
-    /// Total learnable elements — `4d² + 4d` at width `d`; rope adds none.
+    /// Total learnable elements — `4d² + 4d` at width `d`, plus `in·d + d` when the
+    /// input width differs; rope adds none.
     pub fn n_params(&self) -> usize {
         self.parameters()
             .iter()
@@ -254,7 +288,7 @@ mod tests {
     use super::*;
 
     fn body(d: i64, heads: usize, t: i64) -> AttnBody {
-        AttnBody::new(d, heads, t, Device::CPU, DType::Float32).unwrap()
+        AttnBody::new(d, d, heads, t, Device::CPU, DType::Float32).unwrap()
     }
 
     /// `4d² + 4d`: four `d -> d` projections, each with a bias, and nothing for
@@ -293,10 +327,32 @@ mod tests {
     /// A head count that does not divide the width is an error, never a panic.
     #[test]
     fn bad_heads_is_an_error() {
-        assert!(AttnBody::new(8, 3, 4, Device::CPU, DType::Float32).is_err());
-        assert!(AttnBody::new(8, 0, 4, Device::CPU, DType::Float32).is_err());
+        assert!(AttnBody::new(8, 8, 3, 4, Device::CPU, DType::Float32).is_err());
+        assert!(AttnBody::new(8, 8, 0, 4, Device::CPU, DType::Float32).is_err());
         // 8/2 = 4 per head is even and fine; 6/2 = 3 is odd, so rope refuses it.
-        assert!(AttnBody::new(6, 2, 4, Device::CPU, DType::Float32).is_err());
+        assert!(AttnBody::new(6, 6, 2, 4, Device::CPU, DType::Float32).is_err());
+    }
+
+    /// A node whose wires arrive at another width still attends: the body buys an
+    /// `in -> d` adapter, and that adapter is a parameter like any other.
+    #[test]
+    fn a_different_input_width_adds_an_adapter() {
+        let same = AttnBody::new(8, 8, 2, 4, Device::CPU, DType::Float32).unwrap();
+        let wider = AttnBody::new(12, 8, 2, 4, Device::CPU, DType::Float32).unwrap();
+        assert_eq!(same.n_params(), 4 * 64 + 4 * 8);
+        assert_eq!(
+            wider.n_params(),
+            4 * 64 + 4 * 8 + (12 * 8 + 8),
+            "the adapter is one dense layer in front"
+        );
+        // [1, 4, 12] in, [1, 4, 8] out — the width is the node's, not the wires'.
+        let x = Variable::new(
+            Tensor::from_f32(&vec![0.25; 4 * 12], &[1, 4, 12], Device::CPU).unwrap(),
+            false,
+        );
+        let y = wider.forward(&x).unwrap();
+        assert_eq!(y.data().shape(), vec![1, 4, 8]);
+        assert!(same.forward(&x).is_err(), "a bare body refuses the wide input");
     }
 
     /// A different time axis is refused, not silently broadcast.

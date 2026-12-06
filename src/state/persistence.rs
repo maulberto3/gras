@@ -304,6 +304,14 @@ pub struct RunHeader {
     pub activation_pool: Vec<String>,
     /// Standardize-op pool the run drew
     pub standardize_op_pool: Vec<String>,
+    /// Body pool the run drew each hidden node's transform from (`linear` / `attn`).
+    /// Recorded because a resume must rebuild the SAME search space, and an empty
+    /// pool reads back as linear-only.
+    #[serde(default)]
+    pub body_pool: Vec<String>,
+    /// Head-count pool an attention draw picked from.
+    #[serde(default)]
+    pub heads_pool: Vec<usize>,
     /// Informative (non-ranking) metrics configured for the run; their labels determine
     /// the extra per-net metric columns.
     pub informative_metrics: Vec<String>,
@@ -454,6 +462,10 @@ pub struct RunConfig {
     pub activation_pool: Vec<String>,
     /// Standardize-op pool.
     pub standardize_op_pool: Vec<String>,
+    /// Body pool (`linear` / `attn`).
+    pub body_pool: Vec<String>,
+    /// Head-count pool for attention bodies.
+    pub heads_pool: Vec<usize>,
     /// Informative (non-ranking) metrics.
     pub informative_metrics: Vec<Metric>,
     /// Step budget as configured (`None` = no limit).
@@ -496,6 +508,8 @@ impl RunHeader {
             combine_op_pool,
             activation_pool,
             standardize_op_pool,
+            body_pool,
+            heads_pool,
             informative_metrics,
             max_steps,
             train_eval_split_ratio,
@@ -515,6 +529,8 @@ impl RunHeader {
             run_seed,
             fitness_label,
             fitness_direction,
+            body_pool,
+            heads_pool,
             input_dim,
             output_dim,
             topology_options,
@@ -716,6 +732,16 @@ impl RunHeader {
             combine_op_pool,
             activation_pool,
             standardize_op_pool,
+            // Absent on a header written before the body pool existed ⇒ empty ⇒
+            // linear-only, which is exactly what such a run was.
+            body_pool: v
+                .get("body_pool")
+                .and_then(|p| serde_json::from_value(p.clone()).ok())
+                .unwrap_or_default(),
+            heads_pool: v
+                .get("heads_pool")
+                .and_then(|p| serde_json::from_value(p.clone()).ok())
+                .unwrap_or_default(),
             informative_metrics,
             max_steps,
             started_at,
@@ -1765,6 +1791,8 @@ mod tests {
             input_dim: 784,
             output_dim: 10,
             topology_options: TopologyOptions::default(),
+            body_pool: Vec::new(),
+            heads_pool: Vec::new(),
             hidden_dim_pool: 4..=8,
             hidden_dim_stride: 1,
             combine_op_pool: vec!["Mean".into(), "Min".into()],

@@ -243,6 +243,8 @@ impl CoreEngine {
             combine_op_pool: self.config.topology.combine_op_pool.clone(),
             activation_pool: self.config.topology.activation_pool.clone(),
             standardize_op_pool: self.config.topology.standardize_op_pool.clone(),
+            body_pool: self.config.topology.body_pool.clone(),
+            heads_pool: self.config.topology.heads_pool.clone(),
             informative_metrics: self.metrics.clone(),
             max_steps: self.config.stop.max_steps,
             // The CONFIG's eval share, not the stream's train share: the stream accessor returns
