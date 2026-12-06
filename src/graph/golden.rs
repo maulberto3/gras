@@ -1,0 +1,154 @@
+//! Frozen reference numbers for the graph — the N0 step of the attention plan.
+//!
+//! eli5: these tests are a photograph of one small genome, taken today. Later
+//! steps are allowed to move code around, but they are *not* allowed to change
+//! the photograph. If a number here moves, the step changed behaviour — and
+//! that is a bug to fix, not a golden to re-shoot.
+//!
+//! Why a photo and not a shape assertion: the attention work rewrites how a
+//! node's inside is stored (`Network.layers` becomes a `Vec<NodeBody>`). Shape
+//! tests would all still pass while the arithmetic drifted by a rounding step,
+//! so the numbers have to be pinned by value.
+
+use flodl::{Device, Module, Tensor, Variable};
+
+use crate::graph::network::Network;
+use crate::graph::node::Node;
+use crate::graph::topology::Topology;
+use crate::utils::seed::topo_hash;
+
+/// The frozen genome: 2 features in, one 3-wide hidden node, 1 output. Small
+/// enough to read, deep enough to exercise gather → combine → Linear, and it
+/// has exactly the three node kinds every later step must keep working.
+fn golden_graph() -> Topology {
+    let mut graph = Topology::new(0, None);
+    // eli5: the widths are stated, not inferred — an inferred width is a
+    // different genome every time a default moves.
+    graph.options.input_dim = Some(2);
+    graph.options.output_dim = Some(1);
+    // eli5: one port each — an unwired port makes the builder add a hidden
+    // projection weight, which `param_estimate` does not count, so the golden
+    // genome stays fully wired and its estimate stays truthful.
+    graph.nodes.push(Node::new_input(0, 1));
+    let mut hidden = Node::new_hidden(1, 1, 1);
+    hidden.hidden_dim = Some(3);
+    graph.nodes.push(hidden);
+    let mut output = Node::new_output(2, 1, 1);
+    output.hidden_dim = Some(1);
+    graph.nodes.push(output);
+    // eli5: one seed picks the wiring, the other picks the starting weights, so
+    // the whole genome is two integers and nothing else.
+    graph.options.topology_seed = 7;
+    graph.options.weight_seed = Some(42);
+    graph.refresh_labels();
+    graph.finalize();
+    graph
+}
+
+/// A fixed batch — four rows, two features, hand-written so no RNG is involved
+/// (`[-1, 1]` pairs plus a zero row, which is the case a bias bug hides in).
+fn golden_input() -> Variable {
+    let data = Tensor::from_f32(
+        &[1.0, -1.0, -1.0, 1.0, 0.0, 0.0, 0.5, 0.5],
+        &[4, 2],
+        Device::CPU,
+    )
+    .expect("a 4x2 f32 tensor builds");
+    Variable::new(data, false)
+}
+
+/// xxh3 over the little-endian f32 bytes — one number that moves if any single
+/// weight or output bit moves.
+fn bits_hash(values: &[f32]) -> u64 {
+    let mut bytes = Vec::with_capacity(values.len() * 4);
+    for v in values {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    xxhash_rust::xxh3::xxh3_64(&bytes)
+}
+
+/// The blueprint's identity is its canonical JSON hash — the same string that
+/// names `nets/<hash>.json` and every row of `history.csv`.
+#[test]
+fn golden_spec_hash_is_frozen() {
+    let graph = golden_graph();
+    let json = graph.to_json().expect("a built genome serialises");
+    assert_eq!(topo_hash(&json), GOLDEN_SPEC_HASH);
+}
+
+/// The estimate the engine prints before building must equal the real count —
+/// a wrong estimate is a wrong memory/time budget, not a cosmetic number.
+#[test]
+fn golden_param_estimate_matches_the_built_network() {
+    let graph = golden_graph();
+    let net = Network::build(&graph, Device::CPU).expect("the golden genome builds");
+    // eli5: `parameters()` counts TENSORS (one weight + one bias per Linear),
+    // while the estimate counts numbers — the flat export is what compares.
+    assert_eq!(net.parameters().len(), GOLDEN_PARAM_TENSORS);
+    let weights = net.export_weights().expect("weights export");
+    assert_eq!(
+        weights.len() - 2,
+        graph.param_estimate(),
+        "estimate must equal the built element count"
+    );
+    assert_eq!(graph.param_estimate(), GOLDEN_PARAMS);
+}
+
+/// Starting weights: the seeded draw is part of the photograph, so an RNG or
+/// draw-order change (the Python loader pins this too) fails here first.
+#[test]
+fn golden_weight_bits_are_frozen() {
+    let graph = golden_graph();
+    let net = Network::build(&graph, Device::CPU).expect("the golden genome builds");
+    let weights = net.export_weights().expect("weights export");
+    assert_eq!(bits_hash(&weights), GOLDEN_WEIGHT_HASH);
+}
+
+/// One forward sweep's output bits. This is the row that catches a body swap
+/// which "looks right" but computes a different Linear.
+#[test]
+fn golden_forward_bits_are_frozen() {
+    let graph = golden_graph();
+    let net = Network::build(&graph, Device::CPU).expect("the golden genome builds");
+    let out = net.forward(&golden_input()).expect("golden input forwards");
+    assert_eq!(out.data().shape(), &[4, 1]);
+    let values = out.data().to_f32_vec().expect("output reads back");
+    assert_eq!(bits_hash(&values), GOLDEN_FORWARD_HASH);
+}
+
+/// The `nets/<hash>.json` path: a saved blueprint reloaded from disk must be
+/// the *same* genome — same hash, same wiring, same weights — because replay
+/// rebuilds from that file and nowhere else.
+#[test]
+fn golden_json_reload_rebuilds_the_same_genome() {
+    let graph = golden_graph();
+    let json = graph.to_json().expect("a built genome serialises");
+    let reloaded = Topology::from_json(&json).expect("the saved genome loads");
+
+    assert_eq!(reloaded.connections.len(), graph.connections.len());
+    assert_eq!(topo_hash(&reloaded.to_json().unwrap()), GOLDEN_SPEC_HASH);
+
+    let before = Network::build(&graph, Device::CPU).expect("original builds");
+    let after = Network::build(&reloaded, Device::CPU).expect("reloaded builds");
+    assert_eq!(
+        bits_hash(&before.export_weights().expect("weights export")),
+        bits_hash(&after.export_weights().expect("weights export"))
+    );
+    assert_eq!(
+        before.forward(&golden_input()).unwrap().data().to_f32_vec().unwrap(),
+        after.forward(&golden_input()).unwrap().data().to_f32_vec().unwrap()
+    );
+}
+
+// ── the photograph ────────────────────────────────────────────────────────
+
+/// 16 hex chars, `xxh3` of the canonical blueprint JSON.
+const GOLDEN_SPEC_HASH: &str = "9e7e803ba6116c7a";
+/// Learnable elements: one Linear per node, `in·out + out`.
+const GOLDEN_PARAMS: usize = 55;
+/// Parameter tensors the same genome hands to an optimizer (weight + bias each).
+const GOLDEN_PARAM_TENSORS: usize = 6;
+/// Hash of every weight in `export_weights` order.
+const GOLDEN_WEIGHT_HASH: u64 = 13_813_548_145_229_796_291;
+/// Hash of the `[4, 1]` forward output.
+const GOLDEN_FORWARD_HASH: u64 = 17_234_699_287_021_658_381;
