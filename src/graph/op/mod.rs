@@ -12,9 +12,13 @@
 //! [`NodeBody::Linear`], which is why the refactor is behaviour-free — the
 //! golden hashes in `graph::golden` must come out byte-identical.
 
+pub mod attn;
+
 use flodl::nn::{Linear, Parameter};
 use flodl::tensor::Result;
 use flodl::{DType, Device, Module, Tensor, Variable};
+
+use attn::AttnBody;
 
 /// What sits inside one node.
 ///
@@ -26,6 +30,8 @@ use flodl::{DType, Device, Module, Tensor, Variable};
 pub enum NodeBody {
     /// The plain affine map every node has today: `x·Wᵀ + b`.
     Linear(Linear),
+    /// Multi-head self-attention with rope, `d -> d`, causal.
+    Attn(AttnBody),
 }
 
 impl NodeBody {
@@ -34,11 +40,17 @@ impl NodeBody {
         NodeBody::Linear(layer)
     }
 
+    /// Wrap a built attention body.
+    pub fn from_attn(body: AttnBody) -> Self {
+        NodeBody::Attn(body)
+    }
+
     /// The body's one computation. Acts on the LAST axis, so a rank-3 token
     /// batch `[batch, time, width]` passes through unchanged in rank.
     pub fn forward(&self, x: &Variable) -> Result<Variable> {
         match self {
             NodeBody::Linear(layer) => layer.forward(x),
+            NodeBody::Attn(body) => body.forward(x),
         }
     }
 
@@ -46,6 +58,7 @@ impl NodeBody {
     pub fn parameters(&self) -> Vec<Parameter> {
         match self {
             NodeBody::Linear(layer) => layer.parameters(),
+            NodeBody::Attn(body) => body.parameters(),
         }
     }
 
@@ -53,6 +66,7 @@ impl NodeBody {
     pub fn dtype(&self) -> DType {
         match self {
             NodeBody::Linear(layer) => layer.weight.variable.data().dtype(),
+            NodeBody::Attn(body) => body.dtype(),
         }
     }
 
@@ -60,17 +74,23 @@ impl NodeBody {
     pub fn device(&self) -> Device {
         match self {
             NodeBody::Linear(layer) => layer.weight.variable.data().device(),
+            NodeBody::Attn(body) => body.device(),
         }
     }
 
     /// Append every weight/bias value to a flat blob (the `export_weights` form).
     pub fn export_into(&self, out: &mut Vec<f32>, count: &mut usize) -> Result<()> {
-        for var in self.variables() {
-            let values = var.data().to_f32_vec()?;
-            *count += 1;
-            out.extend_from_slice(&values);
+        match self {
+            NodeBody::Linear(_) => {
+                for var in self.variables() {
+                    let values = var.data().to_f32_vec()?;
+                    *count += 1;
+                    out.extend_from_slice(&values);
+                }
+                Ok(())
+            }
+            NodeBody::Attn(body) => body.export_into(out, count),
         }
-        Ok(())
     }
 
     /// Read this body's tensors back out of a flat blob, in the same order
@@ -79,6 +99,9 @@ impl NodeBody {
     /// eli5: the values adopt the DESTINATION parameter's shape and dtype, so an
     /// f32 blob from an older run can seed a bf16 net without silent widening.
     pub fn import_from(&mut self, blob: &[f32], cursor: &mut usize, seen: &mut usize) -> Result<()> {
+        if let NodeBody::Attn(body) = self {
+            return body.import_from(blob, cursor, seen);
+        }
         for var in self.variables() {
             let data = var.data();
             let shape = data.shape();
@@ -108,6 +131,12 @@ impl NodeBody {
                     )),
                 }
             }
+            (NodeBody::Attn(dst), NodeBody::Attn(src)) => dst.copy_from(src),
+            // eli5: copying a Linear's weights into an attention body (or back)
+            // is not a merge, it is a different model — refuse it by name.
+            _ => Err(flodl::tensor::TensorError::new(
+                "copy_from: body kinds differ (linear vs attn)",
+            )),
         }
     }
 
@@ -119,6 +148,7 @@ impl NodeBody {
     pub fn as_linear(&self) -> Option<&Linear> {
         match self {
             NodeBody::Linear(layer) => Some(layer),
+            NodeBody::Attn(_) => None,
         }
     }
 
@@ -126,6 +156,7 @@ impl NodeBody {
     pub fn as_linear_mut(&mut self) -> Option<&mut Linear> {
         match self {
             NodeBody::Linear(layer) => Some(layer),
+            NodeBody::Attn(_) => None,
         }
     }
 
@@ -139,6 +170,9 @@ impl NodeBody {
                 }
                 out
             }
+            // eli5: an attention body's tensors come in a different order and
+            // count, so it walks its own list in export/import above.
+            NodeBody::Attn(_) => Vec::new(),
         }
     }
 }

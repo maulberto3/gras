@@ -278,6 +278,47 @@ impl StandardizeOp {
     }
 }
 
+/// What computes a node's `x -> y` — the gene that picks a [`NodeBody`].
+///
+/// eli5: `Linear` is the plain map every node has always used. `Attn` asks for
+/// multi-head self-attention with rope instead, and `heads` is how many heads to
+/// split the width into. It is a gene on the BLUEPRINT, so it inherits, drifts,
+/// and replays like every other node knob.
+///
+/// [`NodeBody`]: crate::graph::op::NodeBody
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NodeBodyGene {
+    /// `x·Wᵀ + b`, one per node.
+    Linear,
+    /// Multi-head self-attention + rope, `d -> d` (so the width must not change).
+    Attn { heads: usize },
+}
+
+impl Default for NodeBodyGene {
+    fn default() -> Self {
+        Self::Linear
+    }
+}
+
+impl NodeBodyGene {
+    /// True for the historical body.
+    ///
+    /// eli5: this is what keeps a Linear-only genome's JSON — and therefore its
+    /// spec hash — exactly as it was before the gene existed.
+    pub fn is_linear(&self) -> bool {
+        matches!(self, Self::Linear)
+    }
+
+    /// The head count to split the width into, for an attention body.
+    pub fn heads(&self) -> Option<usize> {
+        match self {
+            Self::Linear => None,
+            Self::Attn { heads } => Some(*heads),
+        }
+    }
+}
+
 /// A node in the computational graph: receives tensors, transforms them,
 /// applies an activation, exposes outputs. Invariants live in `Topology::validate`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -306,6 +347,10 @@ pub struct Node {
     /// Per-output-port **feature masks** over the raw input features — the feature split.
     #[serde(default)]
     pub feature_masks: Option<Vec<Vec<u8>>>,
+    /// What computes this node's `x -> y`. Omitted from JSON when [`NodeBodyGene::Linear`],
+    /// so an old blueprint serialises byte-identically (and its spec hash does not move).
+    #[serde(default, skip_serializing_if = "NodeBodyGene::is_linear")]
+    pub body: NodeBodyGene,
 }
 
 /// The role a node plays — where it sits in the forward pass, and its ports.
@@ -333,6 +378,7 @@ impl Node {
             combine_op: None,
             standardize: None,
             feature_masks: None,
+            body: NodeBodyGene::Linear,
         }
     }
 
@@ -349,6 +395,7 @@ impl Node {
             combine_op: None,
             standardize: None,
             feature_masks: None,
+            body: NodeBodyGene::Linear,
         }
     }
 
@@ -365,6 +412,7 @@ impl Node {
             combine_op: None,
             standardize: None,
             feature_masks: None,
+            body: NodeBodyGene::Linear,
         }
     }
 
@@ -619,6 +667,7 @@ mod tests {
                 combine_op: None,
                 standardize: None,
                 feature_masks: None,
+                body: NodeBodyGene::Linear,
             },
         )
     }
@@ -735,6 +784,7 @@ mod tests {
                 max_input_reach: 1.0,
                 feature_split: None,
                 weight_seed: None,
+                seq_len: None,
             };
             let mut graph = Topology::new(0, Some(opts));
             graph.create_random_hidden_node();

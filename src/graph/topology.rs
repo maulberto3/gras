@@ -6,7 +6,7 @@ use tracing::{debug, info};
 
 use crate::utils::error::TopologyError;
 
-use crate::graph::node::{Activation, Node, NodeKind};
+use crate::graph::node::{Activation, Node, NodeBodyGene, NodeKind};
 
 pub use crate::graph::node::CombineOp;
 
@@ -91,6 +91,14 @@ pub struct TopologyOptions {
     /// not the run, so a newborn's policy travels with its blueprint and a population can hold
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature_split: Option<FeatureSplitPolicy>,
+    /// Token length a sequence model's FIXED TABLES are built for: the rope row
+    /// count and the causal mask. `None` on every tabular/RL run.
+    ///
+    /// eli5: a node does not know how long the batch's time axis is, so this is the
+    /// only way the builder can size those tables — and it is a hard limit, not a
+    /// hint: a net built for 64 must reject a 128-token batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq_len: Option<usize>,
 }
 
 // `dropout_prob: f32` isn't `Eq`/`Hash`, so these are manual: every other field compares normally,
@@ -113,6 +121,7 @@ impl PartialEq for TopologyOptions {
             && self.max_input_reach.to_bits() == other.max_input_reach.to_bits()
             && self.unique_source_per_target == other.unique_source_per_target
             && self.feature_split == other.feature_split
+            && self.seq_len == other.seq_len
     }
 }
 
@@ -136,6 +145,7 @@ impl std::hash::Hash for TopologyOptions {
         self.max_input_reach.to_bits().hash(state);
         self.unique_source_per_target.hash(state);
         self.feature_split.hash(state);
+        self.seq_len.hash(state);
     }
 }
 
@@ -252,6 +262,7 @@ impl Default for TopologyOptions {
             unique_source_per_target: true,
             feature_split: None,
             weight_seed: None,
+            seq_len: None,
         }
     }
 }
@@ -1293,9 +1304,14 @@ impl Topology {
     pub fn param_estimate(&self) -> usize {
         let dims = self.node_dims();
         let mut total = 0;
-        // Node layers: in*out + out each.
-        for &(in_dim, out_dim) in &dims {
-            total += in_dim * out_dim + out_dim;
+        // Node layers: in*out + out each, except an attention body, which is four
+        // `d -> d` projections with their biases: `4·(d·d + d)` = `4d² + 4d`.
+        // eli5: rope adds zero weights — it is a table of cos/sin, not a parameter.
+        for (node, &(in_dim, out_dim)) in self.nodes.iter().zip(&dims) {
+            total += match node.body {
+                NodeBodyGene::Linear => in_dim * out_dim + out_dim,
+                NodeBodyGene::Attn { .. } => 4 * (in_dim * out_dim) + 4 * out_dim,
+            };
         }
         total
     }
@@ -1968,6 +1984,7 @@ pub(crate) mod test_strategies {
                     recur: false,
                     feature_split: None,
                     weight_seed: None,
+                    seq_len: None,
                 },
             )
     }
@@ -2047,6 +2064,7 @@ mod tests {
             max_input_reach: 1.0,
             feature_split: None,
             weight_seed: None,
+            seq_len: None,
         };
         let graph = Topology::new(1, Some(opts));
         assert_eq!(graph.nodes.len(), 0);

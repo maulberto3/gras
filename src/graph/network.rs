@@ -11,6 +11,7 @@ use crate::utils::error::NetworkError;
 use crate::graph::inventory::{LayerInventory, PieceKind};
 use crate::graph::node::Node;
 use crate::graph::op::NodeBody;
+use crate::graph::op::attn::AttnBody;
 use crate::graph::topology::{CombineOp, Connection, Port, Topology};
 use crate::utils::graph_utils::build_node_sources;
 
@@ -293,10 +294,42 @@ impl Network {
             .nodes
             .iter()
             .zip(node_dims)
-            .map(|(_node, &(in_dim, out_dim))| {
+            .map(|(node, &(in_dim, out_dim))| {
                 // eli5: the node's inside is decided HERE and nowhere else — the
                 // builder is the one place that knows a body exists before the
-                // network does.
+                // network does. The gene picks it; every rejection is an `Err`,
+                // never a panic, because a bad blueprint must not kill a race.
+                if let Some(heads) = node.body.heads() {
+                    if node.kind != crate::graph::node::NodeKind::Hidden {
+                        return Err(flodl::tensor::TensorError::new(&format!(
+                            "hidden_attn on node n{}: only a HIDDEN node may carry attention",
+                            node.id
+                        )));
+                    }
+                    if in_dim != out_dim {
+                        return Err(flodl::tensor::TensorError::new(&format!(
+                            "hidden_attn on node n{}: width must be unchanged ({in_dim} -> {out_dim})",
+                            node.id
+                        )));
+                    }
+                    let seq_len = graph.options.seq_len.ok_or_else(|| {
+                        flodl::tensor::TensorError::new(&format!(
+                            "hidden_attn on node n{}: set TopologyOptions::seq_len, the rope/mask tables are sized from it",
+                            node.id
+                        ))
+                    })?;
+                    let mut body = AttnBody::new(
+                        out_dim as i64,
+                        heads,
+                        seq_len as i64,
+                        device,
+                        dtype,
+                    )?;
+                    // eli5: flodl's init is unseeded — overwrite it with the run's
+                    // draw, or the same blueprint rebuilds different weights.
+                    body.seed_parameters_from(rng.as_deref_mut())?;
+                    return Ok(NodeBody::from_attn(body));
+                }
                 let linear = if let Some(inv) = inventory.as_deref_mut() {
                     let vals = inv.piece(PieceKind::Layer, in_dim, out_dim);
                     Self::linear_from_piece(vals, in_dim as i64, out_dim as i64, device, dtype)

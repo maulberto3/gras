@@ -440,6 +440,7 @@ mod tests {
             combine_op: None,
             standardize: None,
             feature_masks: None,
+            body: crate::graph::node::NodeBodyGene::Linear,
         };
         let build = |skip: bool| {
             let mut g = Topology::new(0, None);
@@ -601,6 +602,7 @@ mod tests {
             combine_op: None,
             standardize: None,
             feature_masks: None,
+            body: crate::graph::node::NodeBodyGene::Linear,
         };
         let mut topo = Topology::new(0, None);
         topo.nodes.push(node(0, NodeKind::Input, 0, 2));

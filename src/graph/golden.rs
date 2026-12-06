@@ -140,6 +140,82 @@ fn golden_json_reload_rebuilds_the_same_genome() {
     );
 }
 
+/// A second genome: one `hidden_attn` body in the middle, `d -> d`.
+///
+/// eli5: the first golden cannot cover attention (it has none), so this one does
+/// — and it must rebuild the same weights from its JSON, or replay dies at the
+/// first net that happens to carry the gene.
+fn golden_attn_graph() -> Topology {
+    let mut graph = Topology::new(0, None);
+    graph.options.input_dim = Some(4);
+    graph.options.output_dim = Some(4);
+    // eli5: the rope table and causal mask are built for this T and refuse any other.
+    graph.options.seq_len = Some(4);
+    graph.options.weight_seed = Some(42);
+    let mut input = Node::new_input(0, 1);
+    input.hidden_dim = Some(4);
+    graph.nodes.push(input);
+    let mut hidden = Node::new_hidden(1, 1, 1);
+    hidden.hidden_dim = Some(4);
+    hidden.body = crate::graph::node::NodeBodyGene::Attn { heads: 2 };
+    graph.nodes.push(hidden);
+    let mut output = Node::new_output(2, 1, 1);
+    output.hidden_dim = Some(4);
+    graph.nodes.push(output);
+    graph.refresh_labels();
+    graph.finalize();
+    graph
+}
+
+/// The attention genome is the SAME workload as the Linear one, so its extra
+/// cost is visible as a number: `4d² + 4d` instead of `d² + d` for the middle node.
+#[test]
+fn an_attention_body_estimates_and_builds_to_the_same_count() {
+    let graph = golden_attn_graph();
+    let net = Network::build(&graph, Device::CPU).expect("an attn genome builds");
+    // input 4x4+4 = 20, attn 4*(4*4)+4*4 = 80, output 4x4+4 = 20.
+    assert_eq!(graph.param_estimate(), GOLDEN_ATTN_PARAMS);
+    let weights = net.export_weights().expect("weights export");
+    assert_eq!(weights.len() - 2, GOLDEN_ATTN_PARAMS);
+}
+
+/// It accepts its own `T` and keeps the rank; a different `T` is refused.
+#[test]
+fn an_attention_body_takes_its_own_time_axis_only() {
+    let graph = golden_attn_graph();
+    let net = Network::build(&graph, Device::CPU).expect("an attn genome builds");
+    let ok = Tensor::from_f32(&vec![0.3; 2 * 4 * 4], &[2, 4, 4], Device::CPU).unwrap();
+    let out = net.forward(&Variable::new(ok, false)).expect("T=4 forwards");
+    assert_eq!(out.data().shape(), &[2, 4, 4]);
+
+    let wrong = Tensor::from_f32(&vec![0.3; 2 * 5 * 4], &[2, 5, 4], Device::CPU).unwrap();
+    assert!(
+        net.forward(&Variable::new(wrong, false)).is_err(),
+        "a net built for T=4 must refuse T=5"
+    );
+}
+
+/// The gene round-trips through JSON and rebuilds the same weights.
+#[test]
+fn the_attention_gene_survives_a_json_reload() {
+    let graph = golden_attn_graph();
+    let json = graph.to_json().expect("serialises");
+    let reloaded = Topology::from_json(&json).expect("loads");
+    assert_eq!(
+        reloaded.nodes[1].body,
+        crate::graph::node::NodeBodyGene::Attn { heads: 2 }
+    );
+    assert_eq!(reloaded.options.seq_len, Some(4));
+
+    let before = Network::build(&graph, Device::CPU).expect("original builds");
+    let after = Network::build(&reloaded, Device::CPU).expect("reloaded builds");
+    assert_eq!(
+        before.export_weights().unwrap(),
+        after.export_weights().unwrap(),
+        "a replay must rebuild the same attention weights"
+    );
+}
+
 // ── the photograph ────────────────────────────────────────────────────────
 
 /// 16 hex chars, `xxh3` of the canonical blueprint JSON.
@@ -152,3 +228,5 @@ const GOLDEN_PARAM_TENSORS: usize = 6;
 const GOLDEN_WEIGHT_HASH: u64 = 13_813_548_145_229_796_291;
 /// Hash of the `[4, 1]` forward output.
 const GOLDEN_FORWARD_HASH: u64 = 17_234_699_287_021_658_381;
+/// Attention genome: `4·4²+4·4` in the middle node instead of `4²+4`.
+const GOLDEN_ATTN_PARAMS: usize = 120;
