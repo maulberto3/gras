@@ -363,6 +363,57 @@ pub fn cross_entropy_onehot_loss(pred: &Variable, y: &Variable) -> Result<Variab
     Ok(Variable::new(masked.sum()?.mul(&neg)?.div(&n)?, false))
 }
 
+/// Next-token negative log-likelihood for a `[batch, time, vocab]` prediction
+/// and **integer** targets `[batch, time]` (for backward).
+///
+/// eli5: for each position, `log(sum(exp(all scores)))` minus `the score of the
+/// character that actually came next` is exactly `−log p(correct)`. That is the
+/// same number the softmax cross-entropy gives, but it never builds a
+/// probability table and never needs a one-hot target — so the only big tensor
+/// left is the prediction itself.
+///
+/// The tabular [`cross_entropy_onehot_loss`] cannot be reused here: it softmaxes
+/// dim 1, which on this rank is **time**, so it would quietly optimise the wrong
+/// axis and still return a plausible-looking number.
+pub fn next_token_nll_loss(pred: &Variable, y: &Variable) -> Result<Variable> {
+    let shape = pred.data().shape();
+    if shape.len() != 3 {
+        return Err(flodl::tensor::TensorError::new(&format!(
+            "next_token_nll_loss expects [batch, time, vocab], got {shape:?}"
+        )));
+    }
+    let y_shape = y.data().shape();
+    if y_shape != [shape[0], shape[1]] || y.data().dtype() != flodl::DType::Int64 {
+        return Err(flodl::tensor::TensorError::new(&format!(
+            "next_token_nll_loss expects Int64 targets [batch, time] = {:?}, got {:?} {:?}",
+            [shape[0], shape[1]],
+            y.data().dtype(),
+            y_shape
+        )));
+    }
+    // eli5: an empty batch has no average to take — hand back a zero, not NaN.
+    if shape[0] * shape[1] == 0 {
+        return Ok(Variable::new(
+            flodl::Tensor::from_f32(&[0.0], &[1], pred.data().device())?,
+            false,
+        ));
+    }
+    // eli5: logsumexp is the "total evidence" over the whole vocabulary, done in
+    // a way that cannot overflow; the gather picks the one score that mattered.
+    let total = pred.logsumexp(-1, false)?; // [batch, time]
+    let index = y.data().reshape(&[shape[0], shape[1], 1])?; // gather wants the same rank
+    let picked = pred.gather(-1, &index)?.reshape(&[shape[0], shape[1]])?;
+    Ok(total.sub(&picked)?.mean()?)
+}
+
+/// [`next_token_nll_loss`] as one `f32` — the ranking number the race reports.
+///
+/// eli5: the race must optimise the same quantity it prints, so the fitness
+/// scorer calls this and the trainer passes `next_token_nll_loss` above.
+pub fn next_token_nll(pred: &Variable, y: &Variable) -> Result<f32> {
+    Ok(next_token_nll_loss(pred, y)?.data().item()? as f32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,6 +495,67 @@ mod tests {
             (tied - 0.5).abs() < 1e-6,
             "all tied = {tied}, expected a coin flip"
         );
+    }
+
+    /// Integer targets (Int64), the shape the cache writes.
+    fn ids(xs: &[i64], shape: &[i64]) -> Variable {
+        Variable::new(
+            Tensor::from_i64(xs, shape, Device::CPU).unwrap(),
+            false,
+        )
+    }
+
+    /// Two positions, two characters, worked out by hand: position 0 is a coin
+    /// flip (`ln 2`), position 1 softly prefers the WRONG character (`ln(1+e)`),
+    /// and the loss is the mean of the two. Any softmax over time instead of
+    /// vocab lands on a different number, so this pins the axis — and the ids
+    /// version must agree with the one-hot version exactly.
+    #[test]
+    fn next_token_nll_matches_the_hand_computed_grid() {
+        let pred = var(&[0.0, 0.0, 1.0, 0.0], &[1, 2, 2]);
+        let target = ids(&[0, 1], &[1, 2]);
+        let expected = (2.0f32.ln() + (1.0 + std::f32::consts::E).ln()) / 2.0;
+        let got = next_token_nll(&pred, &target).unwrap();
+        assert!(
+            (got - expected).abs() < 1e-5,
+            "hand-computed {expected}, got {got}"
+        );
+        // eli5: the ids shortcut must equal the textbook one-hot formula, so
+        // the reference is recomputed right here instead of trusted.
+        let onehot = var(&[1.0, 0.0, 0.0, 1.0], &[1, 2, 2]);
+        let reference = pred
+            .data()
+            .log_softmax(-1)
+            .unwrap()
+            .mul(&onehot.data())
+            .unwrap()
+            .sum()
+            .unwrap()
+            .item()
+            .unwrap() as f32
+            / -2.0;
+        assert!(
+            (reference - expected).abs() < 1e-5,
+            "one-hot reference = {reference}"
+        );
+    }
+
+    /// The tabular loss and this one are NOT interchangeable: this rank-2 input
+    /// is rejected loudly instead of being averaged over the wrong axis.
+    #[test]
+    fn next_token_loss_refuses_a_rank_the_engine_cannot_mean_over() {
+        let pred = var(&[0.0, 0.0, 1.0, 0.0], &[2, 2]);
+        let target = ids(&[0, 1], &[1, 2]);
+        assert!(next_token_nll(&pred, &target).is_err());
+    }
+
+    /// A float target is the classic mix-up: it looks like `[batch, time]`, but
+    /// gather needs ids. Say so instead of surfacing a libtorch shape error.
+    #[test]
+    fn next_token_nll_refuses_float_targets() {
+        let pred = var(&[0.0, 0.0, 1.0, 0.0], &[1, 2, 2]);
+        let float_target = var(&[0.0, 1.0], &[1, 2]);
+        assert!(next_token_nll(&pred, &float_target).is_err());
     }
 
     #[test]

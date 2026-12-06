@@ -75,11 +75,17 @@ pub use utils::tabular_data::{
     save_dataset_as, save_tensor,
 };
 
+// ── sequence data (char vocabulary + cached token windows) ──────────
+pub use utils::seq_data::{
+    SeqCache, Vocab, WindowSpec, build_or_load as build_or_load_seq_cache, cache_key, load_cache,
+    load_tokens, windows as token_windows,
+};
+
 // ── scoring helpers ──────────────────────────────────────────────────
 pub use utils::score::{
     accuracy_score, argmax_classes, cross_entropy_onehot, cross_entropy_onehot_loss, f1_from_vecs,
-    f1_score, l1_loss_score, label_smoothing_cross_entropy_loss, mse_loss_score,
-    precision_from_vecs, precision_score, r2_score, rmse_score,
+    f1_score, l1_loss_score, label_smoothing_cross_entropy_loss, mse_loss_score, next_token_nll,
+    next_token_nll_loss, precision_from_vecs, precision_score, r2_score, rmse_score,
 };
 
 // ── step primitives ──────────────────────────────────────────────────

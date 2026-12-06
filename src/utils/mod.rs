@@ -12,5 +12,6 @@ pub mod race_steps;
 pub mod safetensors;
 pub mod score;
 pub mod seed;
+pub mod seq_data;
 pub mod tabular_data;
 pub mod training;

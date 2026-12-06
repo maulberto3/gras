@@ -1,0 +1,528 @@
+//! Sequence data for language modelling — vocab, token windows, and the on-disk
+//! cache the engine loads as a plain [`Dataset`].
+//!
+//! eli5: a language model learns from `[batch, time, vocab]` blocks of text, but
+//! the engine only knows how to load `inputs.bin` + `targets.bin` from a
+//! directory. This module is the bridge: it turns a text file into those two
+//! tensors, once, and remembers the result under a key derived from the exact
+//! settings so the next run is a disk read instead of a rebuild.
+//!
+//! Two ideas carry the whole file:
+//!
+//! 1. **One token = one character.** The vocabulary is just the sorted set of
+//!    characters in the corpus, so there is no tokenizer to install, and
+//!    `vocab_size` is small enough (`≈ 65`) that one-hot rows stay cheap.
+//! 2. **A window is the unit, not a sentence.** Row `i` of the dataset is
+//!    `tokens[start .. start + T]` and its target is the same slice shifted one
+//!    token left — "given these T characters, what comes next at each of the T
+//!    positions". That shape is what attention wants and what the tabular trainer
+//!    already consumes once [`Dataset::dims`] looks at the last axis.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use flodl::tensor::Result;
+use flodl::{Device, Tensor};
+
+use crate::utils::error::DataError;
+use crate::utils::tabular_data::{
+    Dataset, load_dataset, load_tensor, one_hot, save_dataset, save_tensor,
+};
+
+/// Id reserved for "a character the vocabulary has never seen".
+///
+/// eli5: real id 0 is taken by this placeholder, so the corpus characters start
+/// at 1. A model that meets a new character then predicts the placeholder
+/// instead of crashing or silently shifting every id.
+pub const UNK_ID: usize = 0;
+
+/// The character a decode prints for [`UNK_ID`].
+const UNK_CHAR: char = '\u{FFFD}';
+
+// ── vocabulary ────────────────────────────────────────────────────────────
+
+/// One token per character, built from the corpus itself.
+///
+/// eli5: this is the alphabet, plus an id for "not in the alphabet". Sorted
+/// order (not appearance order) means the same text always yields the same ids,
+/// whatever the machine or the run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Vocab {
+    /// The real characters, in id order — id `i + 1` is `chars[i]`.
+    chars: Vec<char>,
+}
+
+impl Vocab {
+    /// Build from raw text: every distinct character becomes one token.
+    pub fn from_text(text: &str) -> Vocab {
+        // eli5: a sorted set, so ids depend on which characters exist and not
+        // on which one the corpus happens to show first.
+        let chars: BTreeSet<char> = text.chars().collect();
+        Vocab {
+            chars: chars.into_iter().collect(),
+        }
+    }
+
+    /// Rebuild from the saved character list (the `vocab.json` load path).
+    pub fn from_chars(chars: Vec<char>) -> Vocab {
+        Vocab { chars }
+    }
+
+    /// Number of ids the model must predict, placeholder included.
+    pub fn len(&self) -> usize {
+        self.chars.len() + 1
+    }
+
+    /// True when the corpus had no characters at all (only the placeholder).
+    pub fn is_empty(&self) -> bool {
+        self.chars.is_empty()
+    }
+
+    /// The real characters in id order.
+    pub fn chars(&self) -> &[char] {
+        &self.chars
+    }
+
+    /// Text → ids. Unknown characters become [`UNK_ID`] rather than an error:
+    /// a corpus always has one more byte than the vocab you froze.
+    pub fn encode(&self, text: &str) -> Vec<usize> {
+        text.chars()
+            .map(|c| {
+                self.chars
+                    .binary_search(&c)
+                    .map(|i| i + 1)
+                    .unwrap_or(UNK_ID)
+            })
+            .collect()
+    }
+
+    /// Ids → text. The placeholder prints as `�` so a round-trip on a corpus
+    /// with an unseen character is visibly lossy, not silently wrong.
+    pub fn decode(&self, ids: &[usize]) -> String {
+        ids.iter()
+            .map(|&id| match id {
+                0 => UNK_CHAR,
+                i => self.chars.get(i - 1).copied().unwrap_or(UNK_CHAR),
+            })
+            .collect()
+    }
+
+    /// `vocab.json` — a JSON array of one-character strings, in id order.
+    pub fn to_json(&self) -> std::result::Result<String, serde_json::Error> {
+        let as_strings: Vec<String> = self.chars.iter().map(|c| c.to_string()).collect();
+        serde_json::to_string_pretty(&as_strings)
+    }
+
+    /// Read the saved character list back.
+    pub fn from_json(json: &str) -> std::result::Result<Vocab, serde_json::Error> {
+        let as_strings: Vec<String> = serde_json::from_str(json)?;
+        // eli5: a "character" entry that is not exactly one char means the file
+        // was edited by hand into something we cannot encode with.
+        let chars = as_strings
+            .into_iter()
+            .filter_map(|s| {
+                let mut it = s.chars();
+                match (it.next(), it.next()) {
+                    (Some(c), None) => Some(c),
+                    _ => None,
+                }
+            })
+            .collect();
+        Ok(Vocab { chars })
+    }
+}
+
+// ── windows ───────────────────────────────────────────────────────────────
+
+/// How many windows to cut and how long each one is.
+///
+/// eli5: `seq_len` is the context the model reads; `windows` is how many rows we
+/// show it. Windows are *drawn* across the corpus rather than one per position,
+/// or a 1 MB corpus would expand into gigabytes of one-hot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowSpec {
+    /// Tokens per window `T`.
+    pub seq_len: usize,
+    /// Rows to cut `n`.
+    pub windows: usize,
+}
+
+impl WindowSpec {
+    /// Gap between consecutive window starts — at least one token, so no two
+    /// rows are the same window.
+    ///
+    /// eli5: spread `windows` across the corpus. A short corpus gets stride 1
+    /// (overlapping windows), a long one skips ahead.
+    pub fn stride(&self, token_count: usize) -> usize {
+        (token_count / self.windows.max(1)).max(1)
+    }
+}
+
+/// Cut a token stream into one-hot `[n, T, V]` windows, targets shifted one
+/// token ahead.
+///
+/// eli5: each row is "these T characters" and the answer is "these same T
+/// characters, each replaced by the one that follows it". The last token of the
+/// corpus has no follower, so the final window stops one short.
+pub fn windows(tokens: &[usize], vocab_size: usize, spec: WindowSpec) -> Result<Dataset> {
+    if spec.seq_len == 0 {
+        return Err(DataError::Csv("window seq_len must be at least 1".into()).into());
+    }
+    if spec.windows == 0 {
+        return Err(DataError::Csv("window count must be at least 1".into()).into());
+    }
+    if vocab_size <= UNK_ID {
+        return Err(DataError::Csv("vocabulary is empty (no ids to predict)".into()).into());
+    }
+    // eli5: every window needs its own T tokens PLUS the one token the last
+    // position predicts, so the corpus must be at least T + 1 long.
+    if tokens.len() < spec.seq_len + 1 {
+        return Err(DataError::Csv(format!(
+            "corpus has {} tokens, a T={} window needs at least {}",
+            tokens.len(),
+            spec.seq_len,
+            spec.seq_len + 1
+        ))
+        .into());
+    }
+
+    let stride = spec.stride(tokens.len());
+    let last_start = tokens.len() - spec.seq_len - 1;
+    // eli5: never claim more rows than the stride can actually reach; a corpus
+    // shorter than `windows × stride` yields fewer rows instead of repeats.
+    let n = spec.windows.min(last_start / stride + 1);
+
+    let mut inputs = Vec::with_capacity(n * spec.seq_len);
+    let mut targets = Vec::with_capacity(n * spec.seq_len);
+    for w in 0..n {
+        let start = w * stride;
+        inputs.extend_from_slice(&tokens[start..start + spec.seq_len]);
+        targets.extend_from_slice(&tokens[start + 1..start + spec.seq_len + 1]);
+    }
+
+    // eli5: the INPUT stays one-hot `[n, T, V]` because today's Input node is a
+    // Linear that needs `V` floats. The TARGET is just the answer's id `[n, T]`
+    // — one number per position instead of V of them, which is the whole
+    // memory saving on the target side.
+    let shape = [n as i64, spec.seq_len as i64, vocab_size as i64];
+    let x = one_hot(&inputs, vocab_size, Device::CPU)?.reshape(&shape)?;
+    let ids: Vec<i64> = targets.iter().map(|&t| t as i64).collect();
+    let y = Tensor::from_i64(&ids, &[n as i64, spec.seq_len as i64], Device::CPU)?;
+    Dataset::from_tensors(x, y)
+}
+
+// ── the cache ─────────────────────────────────────────────────────────────
+
+/// A loaded cache directory: the tensors plus the alphabet they were made with.
+#[derive(Clone, Debug)]
+pub struct SeqCache {
+    /// The directory the tensors came from — pass this to the engine as `data_dir`.
+    pub dir: PathBuf,
+    /// The vocabulary needed to read predictions back as text.
+    pub vocab: Vocab,
+    /// `inputs [n, T, V]` / `targets [n, T, V]`.
+    pub dataset: Dataset,
+    /// True when this call built the cache instead of reading it.
+    pub rebuilt: bool,
+}
+
+/// `meta.json` — the freshness check, not documentation.
+///
+/// eli5: this file is how the next run knows the cache on disk was built with
+/// the settings it is asking for. A mismatch is a rebuild; a match without
+/// reading this file would be a guess.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct CacheMeta {
+    /// Hash of the exact corpus text — edit one character and the key moves.
+    corpus_hash: String,
+    /// Tokens per window.
+    seq_len: usize,
+    /// Rows requested (the file may hold fewer if the corpus is short).
+    windows: usize,
+    /// Gap between window starts.
+    stride: usize,
+    /// Ids the tensors one-hot over (placeholder included).
+    vocab_size: usize,
+    /// Rows actually written.
+    rows: usize,
+    /// What `targets.bin` holds: `"ids"` today, `"one_hot"` in older caches.
+    /// eli5: a cache from before this change must be rebuilt, not misread.
+    targets: String,
+}
+
+/// Written into every cache made by this version.
+const TARGET_FORMAT: &str = "ids";
+
+/// The cache directory name: `xxh3(corpus ‖ T ‖ n ‖ stride)`, 16 hex chars.
+///
+/// eli5: same corpus and same knobs land in the same folder; change any one of
+/// them and the folder name changes, so stale data can never be read by mistake.
+pub fn cache_key(corpus: &str, spec: WindowSpec, stride: usize) -> String {
+    let mut bytes = Vec::with_capacity(corpus.len() + 24);
+    bytes.extend_from_slice(corpus.as_bytes());
+    // eli5: the target format is part of the key, so switching one-hot → ids
+    // cannot silently load yesterday's folder.
+    bytes.extend_from_slice(TARGET_FORMAT.as_bytes());
+    for v in [spec.seq_len, spec.windows, stride] {
+        bytes.extend_from_slice(&(v as u64).to_le_bytes());
+    }
+    format!("{:016x}", xxhash_rust::xxh3::xxh3_64(&bytes))
+}
+
+/// Build the cache for `corpus` under `root`, or load it when it is already
+/// there and still matches the requested settings.
+///
+/// eli5: read the text, derive the key, look in `root/<key>/`. If the folder has
+/// a `meta.json` that matches what we are asking for, load it; otherwise build
+/// it and leave it for next time.
+pub fn build_or_load(corpus: &Path, root: &Path, spec: WindowSpec) -> Result<SeqCache> {
+    let text = fs::read_to_string(corpus).map_err(|source| DataError::Io {
+        path: corpus.display().to_string(),
+        source,
+    })?;
+    let vocab = Vocab::from_text(&text);
+    let tokens = vocab.encode(&text);
+    let stride = spec.stride(tokens.len());
+    let key = cache_key(&text, spec, stride);
+    let dir = root.join(&key);
+
+    let wanted = CacheMeta {
+        corpus_hash: key.clone(),
+        seq_len: spec.seq_len,
+        windows: spec.windows,
+        stride,
+        vocab_size: vocab.len(),
+        // eli5: `0` = "not built yet", filled in after the cut so the check can
+        // also catch a truncated file set.
+        rows: 0,
+        targets: TARGET_FORMAT.to_string(),
+    };
+
+    if let Some(meta) = read_meta(&dir) {
+        // eli5: saturating, because a corpus shorter than one window must reach
+        // the build path and its loud error — not panic on subtraction here.
+        let rows = tokens.len().saturating_sub(spec.seq_len).div_ceil(stride);
+        let expected = CacheMeta {
+            rows: spec.windows.min(rows),
+            ..wanted.clone()
+        };
+        if meta == expected {
+            let dataset = load_dataset(&dir)?;
+            let saved_vocab = load_vocab(&dir)?;
+            return Ok(SeqCache {
+                dir,
+                vocab: saved_vocab,
+                dataset,
+                rebuilt: false,
+            });
+        }
+    }
+
+    let dataset = windows(&tokens, vocab.len(), spec)?;
+    fs::create_dir_all(&dir).map_err(|source| DataError::Io {
+        path: dir.display().to_string(),
+        source,
+    })?;
+    save_dataset(&dir, &dataset)?;
+    // eli5: the token stream is stored too, so `vocab.json` + `tokens.bin` can
+    // rebuild the windows by hand and explain any row without re-reading the
+    // corpus.
+    let token_ids: Vec<i64> = tokens.iter().map(|&t| t as i64).collect();
+    let tokens_tensor = Tensor::from_i64(&token_ids, &[token_ids.len() as i64], Device::CPU)?;
+    save_tensor(&dir.join("tokens.bin"), &tokens_tensor)?;
+    fs::write(
+        dir.join("vocab.json"),
+        vocab.to_json().map_err(|e| DataError::Json(format!("vocab.json: {e}")))?,
+    )
+    .map_err(|source| DataError::Io {
+        path: dir.join("vocab.json").display().to_string(),
+        source,
+    })?;
+
+    let meta = CacheMeta {
+        rows: dataset.len(),
+        ..wanted
+    };
+    let meta_json = serde_json::to_string_pretty(&meta)
+        .map_err(|e| DataError::Json(format!("meta.json: {e}")))?;
+    fs::write(dir.join("meta.json"), meta_json).map_err(|source| DataError::Io {
+        path: dir.join("meta.json").display().to_string(),
+        source,
+    })?;
+
+    Ok(SeqCache {
+        dir,
+        vocab,
+        dataset,
+        rebuilt: true,
+    })
+}
+
+/// Read `meta.json`, or `None` when the directory has none (first run, or a
+/// half-written cache from a killed process).
+fn read_meta(dir: &Path) -> Option<CacheMeta> {
+    let json = fs::read_to_string(dir.join("meta.json")).ok()?;
+    serde_json::from_str(&json).ok()
+}
+
+/// Read `vocab.json` — the alphabet the cached tensors were one-hot over.
+fn load_vocab(dir: &Path) -> Result<Vocab> {
+    let json = fs::read_to_string(dir.join("vocab.json")).map_err(|source| DataError::Io {
+        path: dir.join("vocab.json").display().to_string(),
+        source,
+    })?;
+    Vocab::from_json(&json).map_err(|e| DataError::Json(format!("vocab.json: {e}")).into())
+}
+
+/// Load a cache directory without touching the corpus — the engine-side read
+/// path when the text is already gone.
+pub fn load_cache(dir: &Path) -> Result<SeqCache> {
+    Ok(SeqCache {
+        vocab: load_vocab(dir)?,
+        dataset: load_dataset(dir)?,
+        dir: dir.to_path_buf(),
+        rebuilt: false,
+    })
+}
+
+/// The cached token stream as ids (`tokens.bin`), for inspection and sampling.
+pub fn load_tokens(dir: &Path) -> Result<Vec<usize>> {
+    let t = load_tensor(&dir.join("tokens.bin"))?;
+    Ok(t.to_i64_vec()?.into_iter().map(|v| v as usize).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("gras_seq_test_{}", fastrand::u64(..)))
+    }
+
+    /// The alphabet is sorted, the placeholder exists, and ids survive a
+    /// round-trip — the three things every later prediction is read through.
+    #[test]
+    fn vocab_roundtrips_and_reserves_zero_for_unknown() {
+        let vocab = Vocab::from_text("cab");
+        assert_eq!(vocab.chars(), &['a', 'b', 'c']);
+        assert_eq!(vocab.len(), 4);
+        assert_eq!(vocab.encode("cab"), vec![3, 1, 2]);
+        assert_eq!(vocab.decode(&[3, 1, 2]), "cab");
+        // eli5: an unseen character is not an error, it is the placeholder.
+        assert_eq!(vocab.encode("z"), vec![UNK_ID]);
+        assert_eq!(vocab.decode(&[UNK_ID]), UNK_CHAR.to_string());
+    }
+
+    /// `vocab.json` is the reload path: same ids, same text, no corpus needed.
+    #[test]
+    fn vocab_json_roundtrips() {
+        let vocab = Vocab::from_text("hello, world");
+        let reloaded = Vocab::from_json(&vocab.to_json().unwrap()).unwrap();
+        assert_eq!(reloaded, vocab);
+        assert_eq!(reloaded.encode("hello"), vocab.encode("hello"));
+    }
+
+    /// Each row is a window, each target is that window shifted by one, and a
+    /// mismatched shape is impossible because both come from the same slice.
+    #[test]
+    fn windows_shift_the_target_one_token() {
+        // eli5: corpus "abcdef", T=3. The stride is 3, so only one window fits
+        // (a second would run past the end), and it reads abc with answer bcd.
+        let vocab = Vocab::from_text("abcdef");
+        let tokens = vocab.encode("abcdef");
+        let ds = windows(&tokens, vocab.len(), WindowSpec { seq_len: 3, windows: 2 }).unwrap();
+        assert_eq!(ds.inputs.shape(), &[1, 3, 7], "input is still one-hot [n, T, V]");
+        assert_eq!(ds.targets.shape(), &[1, 3], "target is the answer's id [n, T]");
+
+        // eli5: read one-hot rows back as ids — every row has exactly one 1.0.
+        let ids = |t: &Tensor| -> Vec<usize> {
+            let classes = t.shape()[2] as usize;
+            let flat = t.to_f32_vec().unwrap();
+            flat.chunks_exact(classes)
+                .map(|row| row.iter().position(|&v| v == 1.0).expect("one-hot row"))
+                .collect()
+        };
+        // eli5: targets are already ids, so no decoding table is needed.
+        let targets: Vec<usize> = ds
+            .targets
+            .to_i64_vec()
+            .unwrap()
+            .into_iter()
+            .map(|v| v as usize)
+            .collect();
+        assert_eq!(vocab.decode(&ids(&ds.inputs)), "abc");
+        assert_eq!(vocab.decode(&targets), "bcd");
+    }
+
+    /// A corpus that cannot fill a window is a loud error, not an empty dataset.
+    #[test]
+    fn too_short_a_corpus_is_an_error() {
+        let vocab = Vocab::from_text("ab");
+        let tokens = vocab.encode("ab");
+        let err = windows(&tokens, vocab.len(), WindowSpec { seq_len: 2, windows: 1 });
+        assert!(err.is_err(), "T=2 on 2 tokens has no follower to predict");
+    }
+
+    /// First call builds, second call reads — and the bytes on disk are the same
+    /// tensors either way, which is the property the engine actually relies on.
+    #[test]
+    fn cache_builds_once_then_reloads() {
+        let root = temp_dir();
+        let corpus = root.join("corpus.txt");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&corpus, "the quick brown fox jumps over the lazy dog").unwrap();
+        let spec = WindowSpec { seq_len: 4, windows: 6 };
+
+        let first = build_or_load(&corpus, &root.join("attn"), spec).unwrap();
+        assert!(first.rebuilt, "the first call has to build");
+        let second = build_or_load(&corpus, &root.join("attn"), spec).unwrap();
+        assert!(!second.rebuilt, "the second call must read, not rebuild");
+        assert_eq!(first.dir, second.dir);
+        assert_eq!(
+            first.dataset.inputs.to_f32_vec().unwrap(),
+            second.dataset.inputs.to_f32_vec().unwrap()
+        );
+        assert_eq!(first.vocab, second.vocab);
+
+        // eli5: a different context is a different folder — never a stale read.
+        let other = build_or_load(&corpus, &root.join("attn"), WindowSpec { seq_len: 8, windows: 6 })
+            .unwrap();
+        assert!(other.rebuilt);
+        assert_ne!(other.dir, first.dir);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A `meta.json` that disagrees with the request is a rebuild, even when the
+    /// directory name happens to match.
+    #[test]
+    fn stale_meta_is_rebuilt_not_trusted() {
+        let root = temp_dir();
+        let corpus = root.join("corpus.txt");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&corpus, "abcabcabcabcabcabcabc").unwrap();
+        let spec = WindowSpec { seq_len: 3, windows: 4 };
+        let first = build_or_load(&corpus, &root.join("attn"), spec).unwrap();
+        assert!(first.rebuilt);
+
+        fs::write(
+            first.dir.join("meta.json"),
+            serde_json::to_string(&CacheMeta {
+                corpus_hash: "forged".into(),
+                seq_len: spec.seq_len,
+                windows: spec.windows,
+                stride: 1,
+                vocab_size: first.vocab.len(),
+                rows: first.dataset.len(),
+                targets: TARGET_FORMAT.to_string(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let again = build_or_load(&corpus, &root.join("attn"), spec).unwrap();
+        assert!(again.rebuilt, "a forged meta must trigger a rebuild");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
