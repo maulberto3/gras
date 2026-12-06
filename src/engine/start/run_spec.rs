@@ -7,7 +7,7 @@ use crate::utils::fitness::Fitness;
 
 /// Start-a-race spec: the entire `new` argument surface. `fitness`
 /// ranking signal; the loss lives on your `trainer`.
-pub struct TabularSpec<T = Box<dyn TabularStep>> {
+pub struct TabularSpec {
     /// Dataset directory the engine loads.
     pub data_dir: std::path::PathBuf,
     /// The one `RaceConfig` (no training knobs — those live on the trainer).
@@ -15,7 +15,7 @@ pub struct TabularSpec<T = Box<dyn TabularStep>> {
     /// Ranking signal (engine-computed for tabular runs).
     pub fitness: Fitness,
     /// Your training scheme, self-contained and auto-boxed.
-    pub trainer: T,
+    pub trainer: Box<dyn TabularStep>,
     /// `None` = random seed (recorded in `engine.json`).
     pub seed: Option<u64>,
     /// `None` = `results/<run_id>` with a timestamp id.
@@ -24,36 +24,98 @@ pub struct TabularSpec<T = Box<dyn TabularStep>> {
 
 /// RL spec: the run learns from an ENVIRONMENT the trainer drives, not a dataset;
 /// the only ranking input is the `StepReport.fitness` the trainer reports.
-pub struct RLSpec<T = Box<dyn RlStep>> {
+pub struct RLSpec {
     /// The one `RaceConfig`.
     pub config: RaceConfig,
     /// MUST be `Fitness::reported(..)` — validated at engine construction.
     pub fitness: Fitness,
     /// Your environment-driving training scheme, auto-boxed.
-    pub trainer: T,
+    pub trainer: Box<dyn RlStep>,
     /// `None` = random seed (recorded in `engine.json`).
     pub seed: Option<u64>,
     /// `None` = `results/<run_id>` with a timestamp id.
     pub run_dir: Option<std::path::PathBuf>,
 }
 
-/// Start-a-race spec — one variant per run mode, each self-contained,
-/// compiler enforces exactly each mode's requirement set.
-pub enum RunSpec<TT = Box<dyn TabularStep>, TR = Box<dyn RlStep>> {
-    /// Supervised tabular run: `data_dir` + engine-computed fitness.
-    Tabular(TabularSpec<TT>),
-    /// Environment/RL run: no dataset, `Fitness::reported`, env-driving trainer.
-    RL(RLSpec<TR>),
+/// NLP spec: a DATASET-driven run whose samples are rank-3 token batches
+/// (`[rows, time, width]`) and whose targets are token ids. Same fields as the tabular
+/// spec on purpose — the difference is the data contract, which the engine checks, plus
+/// the mode stamped into `engine.json`.
+pub struct NlpSpec {
+    /// Dataset directory the engine loads (a sequence cache).
+    pub data_dir: std::path::PathBuf,
+    /// The one `RaceConfig` (no training knobs — those live on the trainer).
+    pub config: RaceConfig,
+    /// Ranking signal, computed by the engine on the eval batch.
+    pub fitness: Fitness,
+    /// Your next-token training scheme, auto-boxed.
+    pub trainer: Box<dyn TabularStep>,
+    /// `None` = random seed (recorded in `engine.json`).
+    pub seed: Option<u64>,
+    /// `None` = `results/<run_id>` with a timestamp id.
+    pub run_dir: Option<std::path::PathBuf>,
 }
 
-impl RunSpec<Box<dyn TabularStep>, Box<dyn RlStep>> {
+/// Accept a trainer as itself OR already boxed: the typed-spec path hands over a
+/// `Box<dyn TabularStep>`, an example hands over its own type. (std has no blanket
+/// `From<T> for Box<dyn Trait>`, so this is the two-arm bridge.)
+pub trait IntoBoxedTabular {
+    /// Box it.
+    fn into_boxed_tabular(self) -> Box<dyn TabularStep>;
+}
+
+impl<T: TabularStep + 'static> IntoBoxedTabular for T {
+    fn into_boxed_tabular(self) -> Box<dyn TabularStep> {
+        Box::new(self)
+    }
+}
+
+impl IntoBoxedTabular for Box<dyn TabularStep> {
+    fn into_boxed_tabular(self) -> Box<dyn TabularStep> {
+        self
+    }
+}
+
+/// RL sibling of [`IntoBoxedTabular`].
+pub trait IntoBoxedRl {
+    /// Box it.
+    fn into_boxed_rl(self) -> Box<dyn RlStep>;
+}
+
+impl<T: RlStep + 'static> IntoBoxedRl for T {
+    fn into_boxed_rl(self) -> Box<dyn RlStep> {
+        Box::new(self)
+    }
+}
+
+impl IntoBoxedRl for Box<dyn RlStep> {
+    fn into_boxed_rl(self) -> Box<dyn RlStep> {
+        self
+    }
+}
+
+/// Start-a-race spec — one variant per run mode, each self-contained. NO type
+/// parameters: every arm boxes its own trainer, so a fourth mode is one variant here and
+/// one arm in the engine, never a turbofish at every call site.
+pub enum RunSpec {
+    /// Supervised tabular run: `data_dir` + engine-computed fitness.
+    Tabular(TabularSpec),
+    /// Sequence/NLP run: rank-3 token batches + ids targets.
+    Nlp(NlpSpec),
+    /// Environment/RL run: no dataset, `Fitness::reported`, env-driving trainer.
+    RL(RLSpec),
+}
+
+impl RunSpec {
     /// Convenience constructor for the Tabular variant — path fields coerce via
     /// `Into<PathBuf>`; `run_dir: None` uses `results/<timestamp>`.
     pub fn tabular<P: Into<std::path::PathBuf>>(
         data_dir: impl Into<std::path::PathBuf>,
         mut config: RaceConfig,
         fitness: Fitness,
-        trainer: impl TabularStep + 'static,
+        // `impl Into<Box<..>>`: a concrete trainer boxes itself, and an already-boxed
+        // one (the typed-spec path) passes through untouched.
+        trainer: impl IntoBoxedTabular,
         seed: Option<u64>,
         run_dir: Option<P>,
     ) -> Self {
@@ -64,7 +126,29 @@ impl RunSpec<Box<dyn TabularStep>, Box<dyn RlStep>> {
             data_dir: data_dir.into(),
             config,
             fitness,
-            trainer: Box::new(trainer),
+            trainer: trainer.into_boxed_tabular(),
+            seed,
+            run_dir: run_dir.map(|p| p.into()),
+        })
+    }
+
+    /// Convenience constructor for the NLP variant — same argument order as
+    /// [`Self::tabular`], so switching a run's data contract is one word.
+    pub fn nlp<P: Into<std::path::PathBuf>>(
+        data_dir: impl Into<std::path::PathBuf>,
+        mut config: RaceConfig,
+        fitness: Fitness,
+        trainer: impl IntoBoxedTabular,
+        seed: Option<u64>,
+        run_dir: Option<P>,
+    ) -> Self {
+        // The variant owns the mode; a config cannot disagree with it.
+        config.mode_specific = crate::engine::config::ModeConfig::Nlp;
+        Self::Nlp(NlpSpec {
+            data_dir: data_dir.into(),
+            config,
+            fitness,
+            trainer: trainer.into_boxed_tabular(),
             seed,
             run_dir: run_dir.map(|p| p.into()),
         })
@@ -75,7 +159,7 @@ impl RunSpec<Box<dyn TabularStep>, Box<dyn RlStep>> {
     pub fn rl(
         mut config: RaceConfig,
         fitness: Fitness,
-        trainer: impl RlStep + 'static,
+        trainer: impl IntoBoxedRl,
         seed: Option<u64>,
         run_dir: Option<std::path::PathBuf>,
     ) -> Self {
@@ -84,7 +168,7 @@ impl RunSpec<Box<dyn TabularStep>, Box<dyn RlStep>> {
         Self::RL(RLSpec {
             config,
             fitness,
-            trainer: Box::new(trainer),
+            trainer: trainer.into_boxed_rl(),
             seed,
             run_dir,
         })
@@ -157,4 +241,5 @@ pub enum RunMode {
 pub enum ModeConfig {
     Tabular,
     Rl,
+    Nlp,
 }

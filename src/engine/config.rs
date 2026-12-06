@@ -615,6 +615,16 @@ pub fn tabular_race_config_builder() -> RaceConfigBuilder {
     RaceConfigBuilder::from_config(RaceConfig::defaults())
 }
 
+/// `NlpRaceConfig::builder()` — the NLP front door. Same defaults as tabular: a
+/// sequence run's identity is its data and its trainer, not a config knob.
+#[doc(hidden)]
+pub fn nlp_race_config_builder() -> RaceConfigBuilder {
+    RaceConfigBuilder::from_config(RaceConfig {
+        mode_specific: super::start::run_spec::ModeConfig::Nlp,
+        ..RaceConfig::defaults()
+    })
+}
+
 /// `RlRaceConfig::builder()` — the RL front door (a free function; an inherent method
 /// the alias would collide with `RaceConfig::builder`).
 #[doc(hidden)]

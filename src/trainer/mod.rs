@@ -5,6 +5,9 @@ pub mod core;
 pub mod decision_lag;
 pub mod env;
 pub mod menu;
+/// The crate's reference NLP (sequence) scheme — `NlpTrainer`, the next-token objective
+/// already chosen, over the same step contract as [`TabularTrainer`].
+pub mod nlp;
 pub mod optimizer;
 pub mod reinforce;
 pub mod schedule;
@@ -14,6 +17,7 @@ pub mod stream;
 /// only the `TabularStep` contract, and `TabularTrainer` is the ready-made implementation
 pub mod supervised;
 pub use supervised::TabularTrainer;
+pub use nlp::NlpTrainer;
 
 pub use challenge::{
     ChallengeDecay, ChallengePolicy, ForcedAction, challenge_fires, effective_challenge_prob,

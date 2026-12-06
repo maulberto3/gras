@@ -34,9 +34,9 @@ pub use utils::tabular_data;
 
 // ── engine — the step-race loop ──────────────────────────────────────
 pub use engine::{
-    RLSpec, RaceConfig, RaceSnapshot, RlEngine, RlRaceConfig, RunMode, RunSpec, StopReason,
-    TabularEngine, TabularRaceConfig, TabularSpec, rl_race_config_builder,
-    tabular_race_config_builder,
+    NlpEngine, NlpSpec, RLSpec, RaceConfig, RaceSnapshot, RlEngine, RlRaceConfig, RunMode, RunSpec,
+    StopReason, TabularEngine, TabularRaceConfig, TabularSpec, nlp_race_config_builder,
+    rl_race_config_builder, tabular_race_config_builder,
 };
 // Scoring vocabulary lives in `utils`, not `engine`: a training scheme must be
 // able to rank/report without importing the engine.
@@ -57,8 +57,8 @@ pub use trainer::stream::{BatchStream, PoolSplit};
 // The library ships the CONTRACT (`TabularStep`/`RlStep`) *and* one reference tabular scheme
 // (`TabularTrainer`): the classic recipe every consumer used to copy.
 pub use trainer::{
-    AnyTrainer, Env, LossFn, RlContext, RlStep, RlStepMeta, RunData, StepEnv, StepReport,
-    StreamShape, TabularContext, TabularStep, TabularTrainer,
+    AnyTrainer, Env, LossFn, NlpTrainer, RlContext, RlStep, RlStepMeta, RunData, StepEnv,
+    StepReport, StreamShape, TabularContext, TabularStep, TabularTrainer,
 };
 
 // The name→recipe tables: which LOSS trains, which FITNESS ranks, which METRIC
@@ -109,16 +109,19 @@ pub mod prelude {
     // Engine config + entry points.
     pub use crate::engine::config::{
         CrossCullPolicy, LogLevel, MutationCullPolicy, RaceConfig, RaceConfigBuilder, RaceSnapshot,
-        RlRaceConfig, RunMode, StopReason, TabularRaceConfig, rl_race_config_builder,
-        tabular_race_config_builder,
+        RlRaceConfig, RunMode, StopReason, TabularRaceConfig, nlp_race_config_builder,
+        rl_race_config_builder, tabular_race_config_builder,
     };
     // Scoring vocabulary is `utils`-resident: shared with any training scheme.
-    pub use crate::engine::{RLSpec, RlEngine, RunSpec, TabularEngine, TabularSpec};
+    pub use crate::engine::{
+        NlpEngine, NlpSpec, RLSpec, RlEngine, RunSpec, TabularEngine, TabularSpec,
+    };
     pub use crate::utils::fitness::{Direction, Fitness, FitnessLabel, Metric};
 
     // Trainer contracts + report types.
     pub use crate::trainer::{
         AnyTrainer, BoxedLossFn, ChallengeDecay, ChallengePolicy, Env, ForcedAction, Loss, LossFn,
+        NlpTrainer,
         ObsMemory, Reinforce, RlContext, RlStep, RlStepMeta, RlStepReport, RunData, Signal,
         StepEnv, StepReport, StreamShape, TabularContext, TabularStep, TabularStepReport,
         TabularTrainer, TargetKind, challenge_fires, effective_challenge_prob, episode_start_seed,

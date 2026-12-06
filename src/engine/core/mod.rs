@@ -249,7 +249,7 @@ impl CoreEngine {
     /// data, derives the run dir, resolves a seed and writes the self-contained header.
     pub fn from_spec(spec: crate::engine::start::run_spec::RunSpec) -> Result<Self> {
         use crate::engine::start::run_spec::RunSpec as RS;
-        let (config, fitness, trainer, seed, run_dir, tabular_data_dir) = match spec {
+        let (config, fitness, trainer, seed, run_dir, tabular_data_dir, derived_mode) = match spec {
             RS::Tabular(s) => (
                 s.config,
                 s.fitness,
@@ -257,6 +257,18 @@ impl CoreEngine {
                 s.seed,
                 s.run_dir,
                 Some(s.data_dir),
+                crate::engine::config::RunMode::Tabular,
+            ),
+            // NLP is the SAME dataset path as tabular — the difference is what a sample
+            // looks like, which the dataset itself declares (rank-3, ids targets).
+            RS::Nlp(s) => (
+                s.config,
+                s.fitness,
+                crate::trainer::AnyTrainer::Tabular(s.trainer),
+                s.seed,
+                s.run_dir,
+                Some(s.data_dir),
+                crate::engine::config::RunMode::Nlp,
             ),
             RS::RL(s) => (
                 s.config,
@@ -265,14 +277,15 @@ impl CoreEngine {
                 s.seed,
                 s.run_dir,
                 None,
+                crate::engine::config::RunMode::Rl,
             ),
         };
         // The spec variant DECIDES the mode; the config's `mode` field is DERIVED
         // `set_run_mode` setter was deleted — disagreement is now unrepresentable).
-        let derived_mode = if tabular_data_dir.is_some() {
-            crate::engine::config::RunMode::Tabular
-        } else {
-            crate::engine::config::RunMode::Rl
+        let mode_label = match derived_mode {
+            crate::engine::config::RunMode::Nlp => "nlp",
+            crate::engine::config::RunMode::Rl => "rl",
+            _ => "tabular",
         };
         let mut config = config;
         config.mode = derived_mode;
@@ -409,14 +422,7 @@ impl CoreEngine {
                 run_id: run_id.clone(),
                 // One-argument resume reads this back (`TabularEngine::resume_from`).
                 data_dir: tabular_data_dir.as_ref().map(|p| p.display().to_string()),
-                engine_mode: Some(
-                    if tabular_data_dir.is_some() {
-                        "tabular"
-                    } else {
-                        "rl"
-                    }
-                    .to_string(),
-                ),
+                engine_mode: Some(mode_label.to_string()),
                 run_seed,
                 fitness_label: FitnessLabel(fitness.label().to_string()),
                 fitness_direction: fitness.direction(),

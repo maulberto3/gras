@@ -20,9 +20,7 @@ mod common;
 use std::path::PathBuf;
 
 use gras::prelude::*;
-use gras::{
-    WindowSpec, build_or_load_seq_cache, next_token_nll, next_token_nll_loss,
-};
+use gras::{NlpTrainer, WindowSpec, build_or_load_seq_cache, next_token_nll};
 
 /// The crate's own README — real English prose, no download, no licence question.
 const DEFAULT_CORPUS: &str = "README.md";
@@ -159,13 +157,13 @@ fn main() {
 
     // STEP 2 — the objective: next-token log-likelihood, minimized.
     // eli5: the ranking number and the training number must be the same quantity,
-    // or the race optimizes something it does not report.
+    // or the race optimizes something it does not report. `NlpTrainer` already
+    // carries that loss, so the example cannot pick the wrong one.
     let fitness = Fitness::minimize("token_loss", next_token_nll);
-    let trainer = TabularTrainer::new(next_token_nll_loss)
-        .with_loss_label("next_token_nll");
+    let trainer = NlpTrainer::new().with_optimizer(cli.train.kind());
 
     // STEP 3 — the race, with the data's own widths: V characters in, V out.
-    let builder = common::engine_config(TabularRaceConfig::builder(), &cli.engine, log_level)
+    let builder = common::engine_config(nlp_race_config_builder(), &cli.engine, log_level)
         .set_run_name(cli.run_name.clone())
         .set_topology_min_hidden_num_nodes(cli.nodes_min)
         .set_topology_max_hidden_num_nodes(cli.nodes_max)
@@ -175,7 +173,6 @@ fn main() {
         .set_topology_output_dim(vocab_size)
         .set_topology_min_outputs_per_node(cli.hidden_min)
         .set_topology_max_outputs_per_node(cli.hidden_max);
-    let _ = &cli.train;
     let mut config = builder.build();
     // eli5: the fixed tables (rope rows, causal mask) are sized from `seq_len`; a
     // net built for one `T` refuses any other.
@@ -189,21 +186,21 @@ fn main() {
     config.topology.heads_pool = cli.heads_pool.clone();
 
     let engine = match &cli.engine.resume {
-        Some(dir) => TabularEngine::resume_from(dir.clone(), fitness, trainer).map(|mut engine| {
+        Some(dir) => NlpEngine::resume_from(dir.clone(), fitness, trainer).map(|mut engine| {
             let budget = common::extended_budget(engine.max_steps(), cli.max_steps);
             engine.set_stop_max_steps(budget);
             engine
         }),
         None => {
             let run_seed = common::run_seed(cli.seed);
-            TabularEngine::from_spec(RunSpec::tabular(
-                &cache.dir,
+            NlpEngine::from_spec(NlpSpec {
+                data_dir: cache.dir.clone(),
                 config,
                 fitness,
-                trainer,
-                Some(run_seed),
-                cli.run_dir.clone(),
-            ))
+                trainer: Box::new(trainer),
+                seed: Some(run_seed),
+                run_dir: cli.run_dir.clone(),
+            })
         }
     };
 
