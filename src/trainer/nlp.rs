@@ -10,7 +10,7 @@
 //! body is the next step (see `TODO.md`), and it changes what this trainer feeds the
 //! network, not this file.
 
-use crate::trainer::supervised::TabularTrainer;
+use crate::trainer::tabular::TabularTrainer;
 use crate::trainer::{TabularContext, TabularStep, TabularStepReport};
 use flodl::Variable;
 

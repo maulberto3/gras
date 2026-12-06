@@ -1,7 +1,7 @@
 //! DECISION-LAG relay — an RL experiment, isolated behind one wrapper type.
 
 use crate::graph::network::Network;
-use crate::trainer::core::{RlContext, RlStep, RlStepReport, StepEnv};
+use crate::trainer::support::contracts::{RlContext, RlStep, RlStepReport, StepEnv};
 
 /// The decision-lag relay around any [`RlStep`] trainer. See the module docs.
 /// Defaults are conservative: lag 0 (relay off), grace 5.
@@ -262,7 +262,7 @@ fn net_device(net: &Network) -> flodl::Device {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trainer::core::{RlContext, StepEnv};
+    use crate::trainer::support::contracts::{RlContext, StepEnv};
     use crate::utils::fitness::{Direction, Fitness};
     use flodl::nn::Module;
 

@@ -488,7 +488,7 @@ impl AnyTrainer {
     }
 
     /// The tabular loss, when this is a tabular trainer (checkpoint exam).
-    pub fn tabular_loss(&self) -> Option<super::LossFn<'_>> {
+    pub fn tabular_loss(&self) -> Option<crate::trainer::LossFn<'_>> {
         match self {
             Self::Tabular(t) => Some(t.loss()),
             Self::Rl(_) => None,

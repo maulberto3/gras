@@ -1,8 +1,8 @@
 //! Markdown rendering for topologies — includes nodes table, edge list,
 //! ASCII wiring diagram, and Mermaid flowchart.
 
-use super::ascii::{AsciiNode, edge_list, render_wire_diagram};
-use super::mermaid::{split_policy_name, topology_mermaid};
+use crate::utils::ascii::{AsciiNode, edge_list, render_wire_diagram};
+use crate::utils::mermaid::{split_policy_name, topology_mermaid};
 use crate::graph::network::Network;
 use crate::graph::node::NodeKind;
 use crate::graph::topology::{FeatureSplitPolicy, Topology};
@@ -88,7 +88,7 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
     let qualifies = matches!((in_dim, out_dim), (Some(i), Some(o)) if i == o);
     // Hidden nodes whose OWN widths match: each hands its pre-activation back through its own
     // layer once. This is the loop that can fire on a 784 → 10 net.
-    let node_loops = super::graph_utils::looping_nodes(graph);
+    let node_loops = crate::utils::graph_utils::looping_nodes(graph);
     let dims = format!(
         "input {} · output {}",
         in_dim.map(|d| d.to_string()).unwrap_or_else(|| "?".into()),
@@ -165,11 +165,11 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
         out.push_str(
             "|----|------|----|-----|-------|--------|------------|---------|-----|---------|\n",
         );
-        let looping: Vec<usize> = super::graph_utils::looping_nodes(graph)
+        let looping: Vec<usize> = crate::utils::graph_utils::looping_nodes(graph)
             .into_iter()
             .map(|(i, _)| i)
             .collect();
-        let node_sources = super::graph_utils::build_node_sources(
+        let node_sources = crate::utils::graph_utils::build_node_sources(
             &net.connections,
             &net.nodes.iter().map(|n| n.num_inputs).collect::<Vec<_>>(),
         );
@@ -228,7 +228,7 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
         // Topology-only table: no linear dims or sources
         out.push_str("| ID | Kind | In | Out | Recur | Activation | Combine | Std | Dims |\n");
         out.push_str("|----|------|----|-----|-------|------------|---------|-----|------|\n");
-        let looping: Vec<usize> = super::graph_utils::looping_nodes(graph)
+        let looping: Vec<usize> = crate::utils::graph_utils::looping_nodes(graph)
             .into_iter()
             .map(|(i, _)| i)
             .collect();
@@ -436,7 +436,7 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
     out.push_str("## Wiring diagram\n\n");
     out.push_str("```text\n");
     let node_dims = graph.node_dims();
-    let looping: Vec<usize> = super::graph_utils::looping_nodes(graph)
+    let looping: Vec<usize> = crate::utils::graph_utils::looping_nodes(graph)
         .into_iter()
         .map(|(i, _)| i)
         .collect();
