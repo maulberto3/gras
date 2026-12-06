@@ -252,9 +252,10 @@ impl<T: RlStep> RlStep for DecisionLagTrainer<T> {
 /// The device a live net was built on — read off its first layer
 /// layer shares the net's device by construction).
 fn net_device(net: &Network) -> flodl::Device {
+    // eli5: ask the body, not its weights — the body owns where it lives.
     net.layers
         .first()
-        .map(|l| l.weight.variable.data().device())
+        .map(|body| body.device())
         .unwrap_or(flodl::Device::CPU)
 }
 

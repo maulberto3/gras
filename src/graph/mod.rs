@@ -7,4 +7,5 @@ mod golden;
 pub mod inventory;
 pub mod network;
 pub mod node;
+pub mod op;
 pub mod topology;

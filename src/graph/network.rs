@@ -10,6 +10,7 @@ use crate::utils::error::NetworkError;
 
 use crate::graph::inventory::{LayerInventory, PieceKind};
 use crate::graph::node::Node;
+use crate::graph::op::NodeBody;
 use crate::graph::topology::{CombineOp, Connection, Port, Topology};
 use crate::utils::graph_utils::build_node_sources;
 
@@ -81,7 +82,7 @@ pub struct Network {
     /// Hidden width.
     pub hidden_dim: usize,
     /// One linear layer per node, indexed by node id.
-    pub layers: Vec<Linear>,
+    pub layers: Vec<NodeBody>,
     pub(crate) connections: Vec<Connection>,
     /// Node metadata cloned from blueprint. Frozen after build.
     pub nodes: Vec<Node>,
@@ -134,7 +135,7 @@ impl Network {
     pub fn dtype(&self) -> DType {
         self.layers
             .iter()
-            .find_map(|l| Some(l.weight.variable.data().dtype()))
+            .find_map(|body| Some(body.dtype()))
             .unwrap_or(DType::Float32)
     }
 
@@ -287,13 +288,16 @@ impl Network {
         dtype: DType,
         mut rng: Option<&mut fastrand::Rng>,
         mut inventory: Option<&mut LayerInventory>,
-    ) -> flodl::tensor::Result<Vec<Linear>> {
+    ) -> flodl::tensor::Result<Vec<NodeBody>> {
         graph
             .nodes
             .iter()
             .zip(node_dims)
             .map(|(_node, &(in_dim, out_dim))| {
-                if let Some(inv) = inventory.as_deref_mut() {
+                // eli5: the node's inside is decided HERE and nowhere else — the
+                // builder is the one place that knows a body exists before the
+                // network does.
+                let linear = if let Some(inv) = inventory.as_deref_mut() {
                     let vals = inv.piece(PieceKind::Layer, in_dim, out_dim);
                     Self::linear_from_piece(vals, in_dim as i64, out_dim as i64, device, dtype)
                 } else {
@@ -304,7 +308,8 @@ impl Network {
                         dtype,
                         rng.as_deref_mut(),
                     )
-                }
+                }?;
+                Ok(NodeBody::from_linear(linear))
             })
             .collect()
     }
@@ -421,7 +426,7 @@ impl Network {
         graph: &Topology,
         node_dims: &[(usize, usize)],
         node_sources: &[Vec<Option<crate::graph::topology::Port>>],
-        layers: Vec<Linear>,
+        layers: Vec<NodeBody>,
         port_projections: Vec<Vec<Option<Linear>>>,
         dropout_layers: Vec<Option<flodl::nn::Dropout>>,
         port_masks: Vec<Vec<Option<Tensor>>>,
@@ -676,7 +681,7 @@ impl Network {
                 dtype: self
                     .layers
                     .get(node_id)
-                    .map(|l| l.weight.variable.data().dtype())
+                    .map(|body| body.dtype())
                     .unwrap_or(flodl::DType::Float32),
                 device: Device::CPU,
             };
@@ -754,7 +759,7 @@ impl Network {
         let device = self
             .layers
             .first()
-            .map(|l| l.weight.variable.data().device())
+            .map(|body| body.device())
             .unwrap_or(Device::CPU);
         // The probe rides the NET's width: a zero tensor at f32 meeting a bf16 layer
         // is a matmul dtype error, not a reading.
@@ -816,29 +821,12 @@ impl Network {
                 other.layers.len()
             )));
         }
+        // eli5: the body copies itself, so this stays correct the day a node's
+        // inside is not a Linear — the shape/bias checks live in one method.
         for (dst, src) in self.layers.iter_mut().zip(other.layers.iter()) {
-            let sw = src.weight.variable.data();
-            let dw = dst.weight.variable.data();
-            if dw.shape() != sw.shape() {
-                return Err(flodl::tensor::TensorError::new(&format!(
-                    "clone_weights_from: layer weight shape mismatch {:?} vs {:?}",
-                    dw.shape(),
-                    sw.shape()
-                )));
-            }
-            dst.weight.variable.set_data(sw.clone());
-            match (&mut dst.bias, &src.bias) {
-                (Some(db), Some(sb)) => {
-                    let sbt = sb.variable.data();
-                    db.variable.set_data(sbt.clone());
-                }
-                (None, None) => {}
-                _ => {
-                    return Err(flodl::tensor::TensorError::new(
-                        "clone_weights_from: bias presence mismatch",
-                    ));
-                }
-            }
+            dst.copy_from(src).map_err(|e| {
+                flodl::tensor::TensorError::new(&format!("clone_weights_from: {e}"))
+            })?;
         }
         // Port projections: iterate in lockstep, copying the Some(...) pairs.
         for (dst_ports, src_ports) in self
@@ -894,7 +882,15 @@ impl Network {
                 continue;
             }
             {
-                let (dst, src) = (&mut self.layers[child], &donor.layers[parent]);
+                // eli5: the column-merge below is Linear math (rows are output
+                // neurons), so a body that is not one is skipped rather than
+                // half-copied — N4 decides what a transplant means for it.
+                let (Some(dst), Some(src)) = (
+                    self.layers[child].as_linear_mut(),
+                    donor.layers[parent].as_linear(),
+                ) else {
+                    continue;
+                };
                 let (dw, sw) = (dst.weight.variable.data(), src.weight.variable.data());
                 if dw.shape() == sw.shape() {
                     dst.weight.variable.set_data(sw);
@@ -980,11 +976,8 @@ impl Network {
             out.extend_from_slice(&v);
             Ok(())
         };
-        for layer in &self.layers {
-            push_tensor(&layer.weight.variable.data(), &mut out, &mut count)?;
-            if let Some(b) = &layer.bias {
-                push_tensor(&b.variable.data(), &mut out, &mut count)?;
-            }
+        for body in &self.layers {
+            body.export_into(&mut out, &mut count)?;
         }
         for ports in &self.port_projections {
             for p in ports.iter().flatten() {
@@ -1039,11 +1032,8 @@ impl Network {
             *seen += 1;
             Ok(())
         };
-        for layer in &self.layers {
-            load(&layer.weight.variable, blob, &mut cursor, &mut seen)?;
-            if let Some(b) = &layer.bias {
-                load(&b.variable, blob, &mut cursor, &mut seen)?;
-            }
+        for body in &mut self.layers {
+            body.import_from(blob, &mut cursor, &mut seen)?;
         }
         for ports in &self.port_projections {
             for p in ports.iter().flatten() {

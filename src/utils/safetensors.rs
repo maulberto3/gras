@@ -48,7 +48,15 @@ struct TensorBlob {
 /// trained tensor must be here — missing port bridges silently cripple a net.
 fn collect_tensors(net: &Network) -> Result<Vec<TensorBlob>> {
     let mut blobs = Vec::new();
-    for (idx, layer) in net.layers.iter().enumerate() {
+    for (idx, body) in net.layers.iter().enumerate() {
+        // eli5: names here are `node<id>.weight/.bias`, which is a Linear shape.
+        // A second body kind must land its own tensors here and say so loudly —
+        // silently skipping would export a net missing weights.
+        let layer = body.as_linear().ok_or_else(|| {
+            TensorError::new(&format!(
+                "safetensors export: node{idx} has no Linear body — add its tensors to collect_tensors"
+            ))
+        })?;
         push_linear(&mut blobs, &format!("node{idx}"), layer)?;
     }
     // `proj<N>_<port>_0`: one bridge per input port, so the trailing source index
@@ -172,7 +180,12 @@ pub fn load_safetensors(net: &mut Network, path: &Path) -> Result<()> {
     let data_start = 8 + hdr_len;
 
     let mut copied = 0usize;
-    for (idx, layer) in net.layers.iter_mut().enumerate() {
+    for (idx, body) in net.layers.iter_mut().enumerate() {
+        let layer = body.as_linear_mut().ok_or_else(|| {
+            TensorError::new(&format!(
+                "safetensors load: node{idx} has no Linear body — add its tensors to load_safetensors"
+            ))
+        })?;
         copied += load_linear(&header, &raw[data_start..], &format!("node{idx}"), layer)?;
     }
     for (node, ports) in net.port_projections.iter_mut().enumerate() {
@@ -341,7 +354,8 @@ mod tests {
         //    verify parameters are byte-identical to the exported ones.
         let mut net2 = Network::build(&graph, flodl::tensor::Device::CPU).unwrap();
         load_safetensors(&mut net2, &path).unwrap();
-        for (l1, l2) in net.layers.iter().zip(net2.layers.iter()) {
+        for (b1, b2) in net.layers.iter().zip(net2.layers.iter()) {
+            let (l1, l2) = (b1.as_linear().unwrap(), b2.as_linear().unwrap());
             assert_eq!(
                 l1.weight.variable.data().to_blob().unwrap(),
                 l2.weight.variable.data().to_blob().unwrap()
