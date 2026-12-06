@@ -631,8 +631,26 @@ impl Network {
         ports: Vec<Variable>,
         node_id: usize,
         batch: i64,
+        seq: Option<i64>,
     ) -> flodl::tensor::Result<Variable> {
         let n = ports.len();
+        // eli5: adding two token blocks element-by-element SILENTLY BROADCASTS a
+        // shorter time axis, which turns a shape bug into a model that just
+        // trains badly. Say so here, once, instead of debugging a flat loss.
+        if let Some(first) = ports.first().map(|p| p.data().shape().to_vec())
+            && first.len() >= 3
+        {
+            for p in &ports {
+                let shape = p.data().shape();
+                if shape != first.as_slice() {
+                    return Err(flodl::tensor::TensorError::new(&format!(
+                        "combine at node {node_id}: ports disagree on shape {:?} vs {:?} — \
+                         a sequence batch must share one time axis",
+                        first, shape
+                    )));
+                }
+            }
+        }
         let mut iter = ports.into_iter();
         let Some(mut result) = iter.next() else {
             // No wired ports: a topology can declare an input port that no wire feeds (a
@@ -643,8 +661,14 @@ impl Network {
             // a fallback batch of 1 silently shrinks an unwired node's output, and any sibling
             // wire it then meets has a different leading dim.
             let dim = self.node_dims[node_id].0 as i64;
+            // eli5: the zero block matches the batch's rank, so a token net stays
+            // rank-3 all the way through.
+            let zero_shape = match seq {
+                Some(t) => vec![batch, t, dim],
+                None => vec![batch, dim],
+            };
             debug!(
-                "Network::forward -- node {node_id} has no wired input port; feeding zeros [{batch}, {dim}]"
+                "Network::forward -- node {node_id} has no wired input port; feeding zeros {zero_shape:?}"
             );
             // The fallback must match the NET's width: a bf16 node meeting an f32
             // zero tensor is a dtype error at the first combine, not a rounding one.
@@ -657,7 +681,7 @@ impl Network {
                 device: Device::CPU,
             };
             return Ok(Variable::new(
-                flodl::Tensor::zeros(&[batch, dim], opts).unwrap(),
+                flodl::Tensor::zeros(&zero_shape, opts).unwrap(),
                 false,
             ));
         };
@@ -1054,6 +1078,14 @@ impl Network {
         // The batch the zero-input fallback must carry: an unwired node invents no batch of its
         // own, or its output loses the batch every wired sibling has.
         let batch = input.data().shape()[0];
+        // eli5: on a token batch `[batch, time, width]` the fallback also has to
+        // carry TIME, or an unwired node hands a rank-2 tensor to a rank-3 net.
+        let seq = input
+            .data()
+            .shape()
+            .get(1)
+            .copied()
+            .filter(|_| input.data().shape().len() >= 3);
         let mut port_outputs: HashMap<(usize, usize), Variable> = HashMap::new();
         let mut output_base: Option<Variable> = None;
 
@@ -1065,7 +1097,7 @@ impl Network {
                 self.layers[node_id].forward(input)?
             } else {
                 let ports = self.gather_port_tensors(&port_outputs, node_id)?;
-                let combined = self.combine_inputs(ports, node_id, batch)?;
+                let combined = self.combine_inputs(ports, node_id, batch, seq)?;
                 let projected = self.layers[node_id].forward(&combined)?;
                 // Standardize + dropout BEFORE the port split, so every port sees
                 // the same tensor and the mask draw is one-per-node.
@@ -1312,6 +1344,39 @@ mod tests {
     }
 
     // ── execution (Network) ───────────────────────────────────────────────
+
+    /// A rank-3 batch `[batch, time, width]` survives a Linear-only net: the
+    /// Linear acts on the last axis per position and every stage keeps the rank.
+    /// This is the baseline the attention node has to beat — no attention yet.
+    #[test]
+    fn a_linear_only_net_keeps_a_sequence_batch_rank_three() {
+        let mut graph = Topology::new(0, None);
+        graph.options.input_dim = Some(5);
+        graph.options.output_dim = Some(5);
+        // eli5: every node 5 wide, so the whole net is `5 -> 5` per position.
+        let mut input = Node::new_input(0, 1);
+        input.hidden_dim = Some(5);
+        graph.nodes.push(input);
+        let mut hidden = Node::new_hidden(1, 1, 1);
+        hidden.hidden_dim = Some(5);
+        graph.nodes.push(hidden);
+        let mut out = Node::new_output(2, 1, 1);
+        out.hidden_dim = Some(5);
+        graph.nodes.push(out);
+        graph.refresh_labels();
+        graph.finalize();
+
+        let net = Network::build(&graph, Device::CPU).unwrap();
+        let (batch, time, width) = (4i64, 8i64, 5i64);
+        let data = Tensor::from_f32(
+            &vec![0.25f32; (batch * time * width) as usize],
+            &[batch, time, width],
+            Device::CPU,
+        )
+        .unwrap();
+        let output = net.forward(&Variable::new(data, false)).unwrap();
+        assert_eq!(output.data().shape(), &[batch, time, width]);
+    }
 
     #[test]
     fn test_network_build_and_forward() {

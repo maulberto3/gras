@@ -316,8 +316,11 @@ impl CoreEngine {
         let mut topology_options = config.topology.options;
         let mut topology_errors: Vec<String> = Vec::new();
         if let Some(dataset) = &dataset {
-            let inferred_input_dim = dataset.inputs.shape()[1] as usize;
-            let inferred_output_dim = dataset.targets.shape()[1] as usize;
+            // eli5: the width of a sample is its LAST axis, so `[n, features]` and
+            // `[n, time, features]` both answer the same question.
+            let inferred_input_dim = dataset.dims().0;
+            let targets_are_ids = dataset.targets_are_ids();
+            let inferred_output_dim = dataset.dims().1;
             if let Some(user_in) = topology_options.input_dim {
                 if user_in != inferred_input_dim {
                     topology_errors.push(format!(
@@ -327,7 +330,17 @@ impl CoreEngine {
             } else {
                 topology_options.input_dim = Some(inferred_input_dim);
             }
-            if let Some(user_out) = topology_options.output_dim {
+            if targets_are_ids {
+                // eli5: an Int64 target row is a class ID, so the tensor says
+                // WHICH class and never HOW MANY classes exist. Guessing `V`
+                // from it would build a 64-wide head for a 65-character vocab.
+                if topology_options.output_dim.is_none() {
+                    topology_errors.push(format!(
+                        "data_dir targets are class ids ({:?}) — set set_topology_output_dim(vocab_size), because ids cannot say how many classes there are",
+                        dataset.targets.shape()
+                    ));
+                }
+            } else if let Some(user_out) = topology_options.output_dim {
                 if user_out != inferred_output_dim {
                     topology_errors.push(format!(
                         "config.topology.options.output_dim = {user_out} but data_dir has {inferred_output_dim} target columns — set to None to infer, or fix either side"
@@ -376,7 +389,16 @@ impl CoreEngine {
         let exam = roles.as_mut().and_then(|r| r.exam.take());
 
         let (header_input_dim, header_output_dim) = match &dataset {
-            Some(d) => (d.inputs.shape()[1] as usize, d.targets.shape()[1] as usize),
+            // eli5: same last-axis rule, and ids targets fall back to the width
+            // config just validated, so `engine.json` records the real vocab size.
+            Some(d) => (
+                d.dims().0,
+                if d.targets_are_ids() {
+                    topology_options.output_dim.unwrap_or(0)
+                } else {
+                    d.dims().1
+                },
+            ),
             None => (
                 topology_options.input_dim.unwrap_or(0),
                 topology_options.output_dim.unwrap_or(0),

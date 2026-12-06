@@ -24,11 +24,16 @@ use crate::utils::error::DataError;
 
 /// One input/target pair, ready for the engine: `inputs [n, in_dim]`,
 /// `targets [n, out_dim]`. Tensors only — the engine never sees other types.
+///
+/// eli5: two shapes are legal now. A **row** dataset is `[n, features]`; a
+/// **sequence** dataset is `[n, time, features]`, where one sample is a block of
+/// tokens. Everything that asks "how wide?" asks the LAST axis, so both work.
 #[derive(Clone, Debug)]
 pub struct Dataset {
-    /// Input tensor `[n, in_dim]`.
+    /// Input tensor `[n, in_dim]` or `[n, time, in_dim]`.
     pub inputs: Tensor,
-    /// Target tensor `[n, out_dim]`.
+    /// Target tensor `[n, out_dim]` or `[n, time, out_dim]` — and when the dtype
+    /// is `Int64`, `[n, time]` class ids instead of a width.
     pub targets: Tensor,
 }
 
@@ -44,11 +49,36 @@ impl Dataset {
     }
 
     /// The two widths a topology needs: `(input_dim, output_dim)`; rows are [`Dataset::len`].
+    ///
+    /// eli5: the width is the LAST axis, because a sequence sample is
+    /// `[time, features]` and its features sit at the end. On a flat `[n, w]`
+    /// dataset the last axis is still `w`, so nothing about row data changes.
+    ///
+    /// Caveat: when [`Self::targets_are_ids`] is true the second number is the
+    /// TIME axis, not a class count — read the output width from config there.
     pub fn dims(&self) -> (usize, usize) {
-        (
-            self.inputs.shape()[1] as usize,
-            self.targets.shape()[1] as usize,
-        )
+        (Self::last_dim(&self.inputs), Self::last_dim(&self.targets))
+    }
+
+    /// Width of one sample on its last axis (`0` for a rank-0 tensor).
+    fn last_dim(t: &Tensor) -> usize {
+        t.shape().last().copied().unwrap_or(0) as usize
+    }
+
+    /// True when one sample is a block of tokens `[n, time, features]`.
+    ///
+    /// eli5: this is the question the graph layer needs to ask before it assumes
+    /// a batch is two-dimensional.
+    pub fn is_sequence(&self) -> bool {
+        self.inputs.shape().len() >= 3
+    }
+
+    /// True when targets are class ids (`Int64`), not a width of columns.
+    ///
+    /// eli5: ids say WHICH class, never HOW MANY classes exist — so a topology's
+    /// output width has to come from config, not from this tensor.
+    pub fn targets_are_ids(&self) -> bool {
+        self.targets.dtype() == DType::Int64
     }
 
     /// Build a dataset from tensors already in memory — the same pair [`load_dataset`] returns,
