@@ -20,8 +20,13 @@ pub(crate) fn fit_column(mean_type: crate::engine::config::MeanType) -> &'static
         crate::engine::config::MeanType::Median => COL_FIT_MEDIAN,
     }
 }
-/// The whole-run TREND, printed immediately right of `fit (F)`: `F` says where the net is now, `S`
-/// says which way it has been moving.
+/// The net's held-out LOSS, printed immediately right of `fit (F)`: `F` is the number the race
+/// RANKED, `L` the number the trainer MINIMIZED. They are the same quantity on a loss-fitness
+/// run (NLP), and different on an accuracy-fitness one (MNIST: accuracy vs cross-entropy).
+pub(crate) const COL_LOSS: &str = "loss (L)";
+
+/// The whole-run TREND, printed immediately right of `loss (L)`: `F` says where the net is now,
+/// `S` says which way it has been moving.
 pub(crate) const COL_SLOPE: &str = "slope (S)";
 
 /// The `slope (S)` cell: `fmt_cell`'s precision, EXCEPT a nonzero trend too fine to show in four
@@ -127,13 +132,20 @@ pub(crate) const COL_MASK: &str = "split (wires) · keep %";
 
 /// The columns the card actually PRINTS, in reading order — `STOP_HEADER_FIXED` minus the cells
 /// this run cannot fill.
-pub(crate) fn printed_columns(updates_leg: bool, has_exam: bool) -> Vec<&'static str> {
+pub(crate) fn printed_columns(
+    updates_leg: bool,
+    has_exam: bool,
+    has_loss: bool,
+) -> Vec<&'static str> {
     STOP_HEADER_FIXED
         .iter()
         .copied()
         .filter(|c| match *c {
             COL_UPMINMAX => updates_leg,
             COL_EXAM => has_exam,
+            // A held-out loss only exists for a supervised trainer; RL has no
+            // (prediction, target) pair, so the cell would be `na` on every row.
+            COL_LOSS => has_loss,
             _ => true,
         })
         .collect()
@@ -158,7 +170,11 @@ pub(crate) const STOP_HEADER_FIXED: &[&str] = &[
     "width",
     // The word AND its letter, so a legend equation can be read straight off the row; the DERIVED column is named by the value it produces (`ticket`).
     COL_FIT,
-    // The trend sits IMMEDIATELY right of the score: `F` is the level the field ranked on, `S` the direction its own readings have been going — the second thing a reader wants…
+    // The trainer's own held-out loss sits beside the ranking score it is NOT: `F` answers
+    // "what did the race sort on", `L` "what did the optimizer minimize".
+    COL_LOSS,
+    // The trend sits immediately right: `F` is the level the field ranked on, `S` the direction
+    // its own readings have been going — the second thing a reader wants…
     COL_SLOPE,
     // ── the coin's own arithmetic, in the order it runs ── `fit minmax (Fm⁺)` = this net's `fit
     // (F)` as a 0..1 place in the last field (the tilt already applied: `1` = the end that earns),
@@ -197,6 +213,9 @@ pub(crate) struct LegendCtx<'a> {
     pub(crate) p_max: f32,
     pub(crate) tilt: &'a str,
     pub(crate) direction: crate::utils::fitness::Direction,
+    /// The trainer's loss name (`next_token_nll`, `label_smoothing_ce_0.1`, …), read
+    /// from its `describe()` blob. `None` when the scheme records no loss (RL).
+    pub(crate) loss_label: Option<String>,
     pub(crate) lottery: Option<LotteryFrame>,
     pub(crate) k: usize,
     pub(crate) crossover_probation: usize,
@@ -323,6 +342,16 @@ pub(crate) fn stop_legend_rows(ctx: &LegendCtx<'_>) -> Vec<(String, String)> {
             ),
         ),
         (
+            COL_LOSS.to_string(),
+            match &ctx.loss_label {
+                Some(label) => format!(
+                    "`L`: the trainer's held-out loss (`{label}`) on this net's LAST graded clock — report-only, never ranked; `na` = the scheme reports no eval loss (RL) or the net was never graded"
+                ),
+                None => "`L`: the trainer's held-out loss on this net's LAST graded clock — report-only, never ranked; `na` = the scheme reports no eval loss"
+                    .to_string(),
+            },
+        ),
+        (
             COL_SLOPE.to_string(),
             "`S`: least-squares slope of the net's own readings, per READING (not per clock); sign follows `direction`. Report-only; `na` = fewer than two readings"
                 .to_string(),
@@ -415,6 +444,7 @@ mod stop_legend_tests {
             p_max: 1.0,
             tilt: "best-first",
             direction: crate::utils::fitness::Direction::Maximize,
+            loss_label: Some("next_token_nll".to_string()),
             lottery: None,
             k: 1,
             crossover_probation: 5,
@@ -446,7 +476,7 @@ mod stop_legend_tests {
     /// explanation.
     #[test]
     pub(crate) fn thickness_and_depth_sit_right_of_reach_and_have_legend_rows() {
-        let cols = printed_columns(true, true);
+        let cols = printed_columns(true, true, true);
         let reach = cols
             .iter()
             .position(|c| *c == "reach")
@@ -475,7 +505,7 @@ mod stop_legend_tests {
         assert_eq!(stats.score(), stats.fam_center, "F is the centre");
         // Nothing named like a window leg survives in the header the rows, the CSV export and the
         // legend all share.
-        let cols = printed_columns(true, true);
+        let cols = printed_columns(true, true, true);
         for gone in [
             "mean",
             "spread",
@@ -511,7 +541,7 @@ mod stop_legend_tests {
         );
         // The plan's column list drives the header, the rows and the export, so dropping a column
         // somewhere it is still listed would break all three at once.
-        let cols = printed_columns(true, true);
+        let cols = printed_columns(true, true, true);
         assert!(cols.contains(&COL_UPDATES), "{cols:?}");
         assert!(cols.contains(&COL_EVALS), "{cols:?}");
         assert!(
@@ -520,20 +550,27 @@ mod stop_legend_tests {
         );
     }
 
-    /// `S` sits immediately right of `F`, and `A` immediately right of the ticket: the two
-    /// placements the row's left-to-right reading depends on.
+    /// `L` sits immediately right of `F`, `S` immediately right of `L`, and `A` immediately
+    /// right of the ticket: the placements the row's left-to-right reading depends on.
     #[test]
-    pub(crate) fn the_slope_sits_right_of_fit_and_age_right_of_the_ticket() {
-        let cols = printed_columns(true, true);
+    pub(crate) fn loss_sits_between_fit_and_slope_and_age_right_of_the_ticket() {
+        let cols = printed_columns(true, true, true);
         let at = |c: &str| cols.iter().position(|x| *x == c).expect(c);
-        assert_eq!(at(COL_SLOPE), at(COL_FIT) + 1, "{cols:?}");
+        assert_eq!(at(COL_LOSS), at(COL_FIT) + 1, "{cols:?}");
+        assert_eq!(at(COL_SLOPE), at(COL_LOSS) + 1, "{cols:?}");
         assert_eq!(at(COL_FIT_MINMAX), at(COL_SLOPE) + 1, "{cols:?}");
         assert_eq!(at(COL_AGE), at(COL_TICKET) + 1, "{cols:?}");
+        // The column is dynamic: no supervised loss reported means no column.
+        assert!(
+            !printed_columns(true, true, false).contains(&COL_LOSS),
+            "an RL run must not print an all-`na` loss column"
+        );
         // The legend orders itself off the same header, so the two cannot drift apart.
         let rows = stop_legend_rows(&ctx());
         let keys: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
         let k = |c: &str| keys.iter().position(|x| *x == c).expect(c);
-        assert_eq!(k(COL_SLOPE), k(fit_column(ctx().mean_type)) + 1, "{keys:?}");
+        assert_eq!(k(COL_LOSS), k(fit_column(ctx().mean_type)) + 1, "{keys:?}");
+        assert_eq!(k(COL_SLOPE), k(COL_LOSS) + 1, "{keys:?}");
         assert_eq!(k(COL_AGE), k(ticket_column(ctx().legs)) + 1, "{keys:?}");
     }
 

@@ -126,6 +126,27 @@ fn next_token_nll_matches_the_hand_computed_grid() {
     );
 }
 
+/// Next-token accuracy counts POSITIONS, not rows: one hit in three misses.
+#[test]
+fn next_token_accuracy_counts_positions() {
+    // [1, 3, 3]: position 0 is right, positions 1 and 2 are wrong.
+    let pred = var(
+        &[
+            2.0, 0.0, 0.0, // argmax 0 — truth 0, hit
+            0.0, 2.0, 0.0, // argmax 1 — truth 2, miss
+            2.0, 0.0, 0.0, // argmax 0 — truth 2, miss
+        ],
+        &[1, 3, 3],
+    );
+    let target = ids(&[0, 2, 2], &[1, 3]);
+    let acc = next_token_accuracy(&pred, &target).unwrap();
+    assert!((acc - 1.0 / 3.0).abs() < 1e-6, "got {acc}");
+    // The rank it refuses is the tabular one: a class axis in the wrong place
+    // would still return a plausible number.
+    let flat = var(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], &[3, 3]);
+    assert!(next_token_accuracy(&flat, &target).is_err());
+}
+
 /// The tabular loss and this one are NOT interchangeable: this rank-2 input
 /// is rejected loudly instead of being averaged over the wrong axis.
 #[test]

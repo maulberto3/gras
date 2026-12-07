@@ -696,6 +696,17 @@ impl RaceConfig {
             Err(errors.join("; "))
         }
     }
+
+    /// The FRESH-RUN half of the body pool's promise: an `attn`-only pool must draw
+    /// even widths, or the width repair would silently turn a node dense. Kept out of
+    /// [`Self::validate_search_pools`] on purpose: a recorded run may still hold odd
+    /// widths from before this check, and resume must not be blocked by its own history.
+    pub fn validate_attn_widths(&self) -> Result<(), String> {
+        match super::founding::pool::attn_width_error(self) {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -746,6 +757,48 @@ mod tests {
         ] {
             assert!(err.contains(needle), "{needle} missing from: {err}");
         }
+    }
+
+    /// An attention-ONLY body pool must not promise attention and then hand back
+    /// `linear`: the width repair would flatten an odd width, so refuse the width.
+    #[test]
+    fn an_attention_only_pool_refuses_an_odd_hidden_width() {
+        let cfg = RaceConfig {
+            topology: crate::engine::config::TopologyConfig {
+                hidden_dim_pool: Some(17..=17),
+                body_pool: vec!["attn".to_string()],
+                options: crate::graph::topology::TopologyOptions {
+                    seq_len: Some(16),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..RaceConfig::defaults()
+        };
+        // A recorded run may still hold these widths; names validate, resume proceeds.
+        assert_eq!(cfg.validate_search_pools(), Ok(()));
+        let err = cfg
+            .validate_attn_widths()
+            .expect_err("17 cannot split into an even head slice");
+        assert!(
+            err.contains("attn") && err.contains("17"),
+            "the refusal must name the pool and the width: {err}"
+        );
+
+        // Even widths are exactly what heads=1 can split, so the promise holds.
+        let ok = RaceConfig {
+            topology: crate::engine::config::TopologyConfig {
+                hidden_dim_pool: Some(16..=16),
+                body_pool: vec!["attn".to_string()],
+                options: crate::graph::topology::TopologyOptions {
+                    seq_len: Some(16),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..RaceConfig::defaults()
+        };
+        assert_eq!(ok.validate_attn_widths(), Ok(()));
     }
 
     /// Pool entries are matched by WHOLE NAME, like `activation_pool` and `combine_op_pool` —

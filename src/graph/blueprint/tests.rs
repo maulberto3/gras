@@ -1,5 +1,5 @@
     use super::test_strategies::*;
-use crate::graph::node::{Activation, NodeKind};
+use crate::graph::node::{Activation, NodeBodyGene, NodeKind};
 use crate::utils::error::TopologyError;
     use super::*;
     use crate::graph::network::Network;
@@ -852,6 +852,117 @@ use crate::utils::error::TopologyError;
                 "scaffold must leave exactly one Output node"
             );
             prop_assert!(graph.validate().is_ok());
+        }
+
+        /// Every generated ATTENTION graph builds and keeps the time axis, and a legal
+        /// attn gene survives `finalize`'s width repair instead of collapsing to dense.
+        #[test]
+        fn prop_attn_graphs_build_and_forward(graph in attn_topology_strategy()) {
+            prop_assert!(
+                graph.validate().is_ok(),
+                "attn graph failed validation: {:?}",
+                graph.validate().err()
+            );
+            let seq_len = graph.options.seq_len.expect("the attn strategy sets seq_len");
+            let net = Network::build(&graph, Device::CPU).unwrap();
+            let input = Variable::new(
+                Tensor::randn(
+                    &[
+                        2,
+                        seq_len as i64,
+                        graph.options.input_dim.unwrap_or(1) as i64,
+                    ],
+                    cpu_opts(),
+                )
+                .unwrap(),
+                false,
+            );
+            let out = net.forward(&input).unwrap();
+            prop_assert_eq!(
+                out.data().shape(),
+                &[
+                    2,
+                    seq_len as i64,
+                    graph.options.output_dim.unwrap_or(1) as i64
+                ]
+            );
+            for node in graph.nodes.iter().filter(|n| n.kind == NodeKind::Hidden) {
+                prop_assert!(
+                    matches!(node.body, NodeBodyGene::Attn { .. }),
+                    "a legal attention gene on node {} was repaired to dense",
+                    node.id
+                );
+            }
+        }
+
+        /// An embedding Input reads Int64 ids, keeps the time axis, and reports the
+        /// table as its input form.
+        #[test]
+        fn prop_embedding_graphs_read_ids_and_keep_time(
+            graph in embedding_topology_strategy()
+        ) {
+            prop_assert!(
+                graph.validate().is_ok(),
+                "embedding graph failed validation: {:?}",
+                graph.validate().err()
+            );
+            let vocab = graph.options.input_dim.unwrap_or(1);
+            let out_dim = graph.options.output_dim.unwrap_or(1);
+            let net = Network::build(&graph, Device::CPU).unwrap();
+            prop_assert!(net.input_is_embedding(), "options.embedding_dim must stamp the Input body");
+            let ids: Vec<i64> = (0..6).map(|i| (i % vocab) as i64).collect();
+            let ids = Tensor::from_i64(&ids, &[2, 3], Device::CPU).unwrap();
+            let out = net.forward(&Variable::new(ids, false)).unwrap();
+            prop_assert_eq!(out.data().shape(), &[2, 3, out_dim as i64]);
+        }
+
+        /// The default NLP shape — embedding Input + attention hidden — builds and
+        /// forwards ids end to end.
+        #[test]
+        fn prop_combined_nlp_graphs_build_and_forward(
+            graph in combined_nlp_topology_strategy()
+        ) {
+            prop_assert!(
+                graph.validate().is_ok(),
+                "combined NLP graph failed validation: {:?}",
+                graph.validate().err()
+            );
+            let seq_len = graph.options.seq_len.expect("the combined strategy sets seq_len");
+            let vocab = graph.options.input_dim.unwrap_or(1);
+            let out_dim = graph.options.output_dim.unwrap_or(1);
+            let net = Network::build(&graph, Device::CPU).unwrap();
+            prop_assert!(net.input_is_embedding());
+            let ids: Vec<i64> = (0..2 * seq_len).map(|i| (i % vocab) as i64).collect();
+            let ids = Tensor::from_i64(&ids, &[2, seq_len as i64], Device::CPU).unwrap();
+            let out = net.forward(&Variable::new(ids, false)).unwrap();
+            prop_assert_eq!(out.data().shape(), &[2, seq_len as i64, out_dim as i64]);
+            for node in graph.nodes.iter().filter(|n| n.kind == NodeKind::Hidden) {
+                let is_attn = matches!(node.body, NodeBodyGene::Attn { .. });
+                prop_assert!(is_attn, "attn gene lost on node {}", node.id);
+            }
+        }
+
+        /// The width repair only falls back to dense when NO head count can produce an
+        /// even slice — i.e. an odd width. Any gene it returns is buildable.
+        #[test]
+        fn prop_repaired_attn_is_always_buildable(
+            width in 1usize..=64,
+            heads in 1usize..=8,
+        ) {
+            match (NodeBodyGene::Attn { heads }).repaired_for_width(width) {
+                NodeBodyGene::Linear => {
+                    prop_assert!(width % 2 == 1, "even width {width} must keep attention");
+                }
+                NodeBodyGene::Attn { heads } => {
+                    prop_assert!(heads > 0, "heads must be positive");
+                    prop_assert!(width % heads == 0, "{heads} heads do not divide {width}");
+                    prop_assert!(
+                        (width / heads) % 2 == 0,
+                        "width {width} / {heads} heads is an odd slice"
+                    );
+                }
+                other => prop_assert!(false, "attn repaired to an unexpected gene: {other:?}"),
+            }
         }
     }
 

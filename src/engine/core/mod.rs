@@ -294,6 +294,11 @@ impl CoreEngine {
         config
             .validate_search_pools()
             .map_err(|e| crate::utils::error::EngineError::InvalidOptions(e))?;
+        // A FRESH run is the only place the attn-only width promise is enforced:
+        // resume keeps the widths its record already drew (see `validate_attn_widths`).
+        config
+            .validate_attn_widths()
+            .map_err(|e| crate::utils::error::EngineError::InvalidOptions(e))?;
         // RL mode REQUIRES a reported fitness: there is no dataset, so a (pred, target)
         // scorer has nothing to score. Fail before the run starts, not three steps
         if tabular_data_dir.is_none() && fitness.is_computed() {

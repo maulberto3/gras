@@ -6,9 +6,10 @@
 //! with the loss already chosen: a user of `NlpEngine` cannot accidentally train a
 //! classification loss on tokens.
 //!
-//! Status: char-level ids today, one-hot encoding in the cache. The ids + `Embedding`
-//! body is the next step (see `TODO.md`), and it changes what this trainer feeds the
-//! network, not this file.
+//! Status: char-level ids today. The cache can hold one-hot rows or token ids, and
+//! the Input node's `Embedding` body reads the ids form; that changes what the engine
+//! feeds the network, not this file. The loss is always `next_token_nll`; a run may
+//! RANK on next-token accuracy instead, which is a fitness choice, not a trainer one.
 
 use crate::trainer::tabular::TabularTrainer;
 use crate::trainer::{TabularContext, TabularStep, TabularStepReport};

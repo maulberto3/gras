@@ -236,15 +236,43 @@ pub(crate) fn body_error(cfg: &RaceConfig) -> Option<String> {
     if let Some(err) = error::<BodyPool>(cfg) {
         return Some(err);
     }
-    let has_attn = resolve::<BodyPool>(cfg)
-        .map(|pool| pool.contains(&true))
-        .unwrap_or(false);
+    let pool = resolve::<BodyPool>(cfg).unwrap_or_default();
+    let has_attn = pool.contains(&true);
     if has_attn && cfg.topology.options.seq_len.is_none() {
         return Some(
             "body_pool \"attn\": attention needs a time axis — set topology seq_len \
              (`--seq-len`) before putting it in the pool"
                 .to_string(),
         );
+    }
+    None
+}
+
+/// The width promise an attention-ONLY pool makes: every hidden node attends.
+///
+/// eli5: the width repair turns an ODD width into `Linear` (rope cannot make an even
+/// head slice), which silently breaks that promise. A FRESH run must therefore draw
+/// only even widths. This is checked separately from [`body_error`] because a run
+/// RECORDED before the promise existed may still carry odd widths in its search pool;
+/// refusing those would make every old attn run unresumable. Resume keeps its old
+/// behavior (odd draws fall back to linear); new runs get the refusal.
+pub(crate) fn attn_width_error(cfg: &RaceConfig) -> Option<String> {
+    let pool = resolve::<BodyPool>(cfg).unwrap_or_default();
+    if !(pool.contains(&true) && !pool.contains(&false)) {
+        return None;
+    }
+    let widths = cfg.topology.hidden_dim_pool.clone().unwrap_or(4..=8);
+    let stride = cfg.topology.hidden_dim_stride.max(1);
+    let mut width = *widths.start();
+    while width <= *widths.end() {
+        if width % 2 != 0 {
+            return Some(format!(
+                "body_pool \"attn\" is the only body, but hidden width {width} cannot split \
+                 into an even head slice — every drawn width must be even, or keep \"linear\" \
+                 in the pool"
+            ));
+        }
+        width += stride;
     }
     None
 }

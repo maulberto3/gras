@@ -43,6 +43,39 @@ pub fn accuracy_score(pred: &Variable, y: &Variable) -> Result<f32> {
     Ok(pa.iter().zip(&ta).filter(|(a, b)| a == b).count() as f32 / n)
 }
 
+/// Fraction of next-token positions whose argmax equals the target id.
+///
+/// eli5: `pred` is `[batch, time, vocab]` and `y` is the Int64 `[batch, time]`
+/// of the tokens that actually came next. This is `accuracy_score` with the
+/// class axis moved to the last dim: the sequence twin of a classification
+/// metric, so a race can rank on "how often right" while the trainer still
+/// minimizes the next-token NLL.
+pub fn next_token_accuracy(pred: &Variable, y: &Variable) -> Result<f32> {
+    let shape = pred.data().shape().to_vec();
+    if shape.len() != 3 {
+        return Err(flodl::tensor::TensorError::new(&format!(
+            "next_token_accuracy expects [batch, time, vocab], got {shape:?}"
+        )));
+    }
+    let y_shape = y.data().shape().to_vec();
+    if y_shape != [shape[0], shape[1]] || y.data().dtype() != flodl::DType::Int64 {
+        return Err(flodl::tensor::TensorError::new(&format!(
+            "next_token_accuracy expects Int64 targets [batch, time] = {:?}, got {:?} {:?}",
+            [shape[0], shape[1]],
+            y.data().dtype(),
+            y_shape
+        )));
+    }
+    // eli5: an empty batch has no positions to be right about.
+    if shape[0] * shape[1] == 0 {
+        return Ok(0.0);
+    }
+    let picked = pred.data().argmax(-1, false)?.to_i64_vec()?;
+    let target = y.data().to_i64_vec()?;
+    let hits = picked.iter().zip(&target).filter(|(a, b)| a == b).count();
+    Ok(hits as f32 / picked.len() as f32)
+}
+
 /// Macro F1 from argmax class vectors (per-class F1 averaged over classes).
 pub fn f1_score(pred: &Variable, y: &Variable) -> Result<f32> {
     let (pa, ta) = argmax_classes(pred, y)?;

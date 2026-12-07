@@ -513,8 +513,21 @@ impl CoreEngine {
             }
         }
         // The plan comes AFTER the exam: whether `exam (X)` is a column is a fact the exam
-        // pass decides, and the header, the rows and the legend all read it here.
-        let plan = self.stop_plan(&top, exam_report.is_some());
+        // pass decides, and the header, the rows and the legend all read it here. The
+        // loss column is the same kind of fact: a supervised scheme reports a held-out
+        // loss, an RL one has none.
+        let has_loss = self.state.live_hashes().iter().any(|hash| {
+            self.state
+                .net(hash)
+                .and_then(|s| s.last_metrics.as_ref())
+                .and_then(|m| m.eval_loss)
+                .is_some()
+        });
+        let loss_label = self
+            .trainer
+            .describe()
+            .and_then(|blob| blob.get("loss").and_then(|v| v.as_str()).map(str::to_string));
+        let plan = self.stop_plan(&top, exam_report.is_some(), has_loss);
         // The lottery field the LAST clock drew from (`dealt_clock` = the clock the nets actually
         // stepped
         let lottery = self.lottery_frame();
@@ -530,6 +543,7 @@ impl CoreEngine {
             p_max: self.train_merit_p_max(),
             tilt: self.lottery_tilt(),
             direction: self.fitness.direction(),
+            loss_label,
             lottery,
             k,
             dealt_clock: plan.dealt_clock,
@@ -623,7 +637,7 @@ impl CoreEngine {
 
     /// The plan the ONE stop-time table renders from: one header, one champion set, one live
     /// population, one clock.
-    fn stop_plan(&self, top: &[(String, f32)], has_exam: bool) -> StopPlan {
+    fn stop_plan(&self, top: &[(String, f32)], has_exam: bool, has_loss: bool) -> StopPlan {
         // The champion set `Δcrown` measures to, in rank order; `crown_idx` maps a hash to its index
         // in it, so a champion's own row can skip itself.
         let mut shapes: std::collections::HashMap<String, NetShape> =
@@ -657,8 +671,11 @@ impl CoreEngine {
         }
         // The columns this run can actually fill: the U leg's cell and the exam are columns
         // only when the run supplies them.
-        let mut columns =
-            printed_columns(self.config.lottery.train_ticket.updates_armed(), has_exam);
+        let mut columns = printed_columns(
+            self.config.lottery.train_ticket.updates_armed(),
+            has_exam,
+            has_loss,
+        );
         let fit = fit_column(self.config.ranking.mean_type);
         // The window legs are GONE from the card (2026-11-14): with the spread charge removed, `F` IS the window centre, so a `mean`/`median` column beside it printed the same…
         for c in columns.iter_mut() {
@@ -839,7 +856,21 @@ impl CoreEngine {
             // nothing charging a spread, the centre printed `F`'s own number twice and the spread
             // (`σ`, `1.4826·MAD`) was a statistic no cell reads.
             score.map(fmt_cell).unwrap_or_else(dash),
-            // ── the whole-run trend, immediately right of the score ── `F` is where the net is
+        ];
+        // ── the trainer's own held-out loss, beside the score it is NOT ── `F` is what the
+        // run ranked (accuracy on MNIST, NLL on NLP); `L` is what the optimizer minimized.
+        // Report-only, and only present when a supervised trainer reports one: the header
+        // and the row read the SAME plan, so an RL run cannot grow a cell it has no column for.
+        if row.plan.columns.contains(&COL_LOSS) {
+            cells.push(
+                metrics
+                    .and_then(|m| m.eval_loss)
+                    .map(fmt_cell)
+                    .unwrap_or_else(dash),
+            );
+        }
+        cells.extend([
+            // ── the whole-run trend, immediately right of the loss ── `F` is where the net is
             // NOW (its last `n = min(B, K)` readings); `S` is the least-squares line through EVERY
             // reading it ever took, per READING and not per clock, so a starved net's gaps cost it
             // nothing and a net measured 5 times is comparable with one measured 80. Report-only:
@@ -853,7 +884,7 @@ impl CoreEngine {
             // The coin's three grading numbers, from the SAME frame and score as the ticket cell
             // below — one read, so the row cannot show a fraction that disagrees
             parts.map(|(f, _, _)| fmt_cell(f)).unwrap_or_else(dash),
-        ];
+        ]);
         // `Um` is derived off `updates (U)`: `1` at the end the LEG pays and `0` at the other, so a `most_updates` leg prints the mirror of a `fewest_updates` one.
         if self.config.lottery.train_ticket.updates_armed() {
             let legs = self.config.lottery.train_ticket;
@@ -934,7 +965,6 @@ impl CoreEngine {
                 inlined[u].push_str(" n");
             }
         }
-        // NO `eval loss` column: it is the net's LAST clock's eval loss, i.e. the closing row that net already has in `history.csv` — a copy that costs a column and a forward pass…
         let mut tail: Vec<String> = Vec::new();
         // One cell per configured informative metric, in config order — the same order
         // `history.csv` writes its columns

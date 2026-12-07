@@ -85,8 +85,9 @@ pub use utils::seq_data::{
 // ── scoring helpers ──────────────────────────────────────────────────
 pub use utils::score::{
     accuracy_score, argmax_classes, cross_entropy_onehot, cross_entropy_onehot_loss, f1_from_vecs,
-    f1_score, l1_loss_score, label_smoothing_cross_entropy_loss, mse_loss_score, next_token_nll,
-    next_token_nll_loss, precision_from_vecs, precision_score, r2_score, rmse_score,
+    f1_score, l1_loss_score, label_smoothing_cross_entropy_loss, mse_loss_score,
+    next_token_accuracy, next_token_nll, next_token_nll_loss, precision_from_vecs, precision_score,
+    r2_score, rmse_score,
 };
 
 // ── step primitives ──────────────────────────────────────────────────

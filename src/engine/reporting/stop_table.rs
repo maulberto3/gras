@@ -77,6 +77,8 @@ pub(crate) fn short_column(header: &str) -> String {
         "T"
     } else if h.starts_with("fit (") {
         "F"
+    } else if h.starts_with("loss (") {
+        "L"
     } else if h.starts_with("slope") {
         "S"
     } else if h.starts_with("age") {
