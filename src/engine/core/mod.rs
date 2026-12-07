@@ -1101,6 +1101,20 @@ impl CoreEngine {
             let search = crate::utils::cfy::kv(&search_rows);
             crate::utils::cfy::emit(&crate::utils::cfy::card("Search space", &search, None));
 
+            // ── Resolved: what those knobs actually BECOME ─────────────────
+            // eli5: the card above lists what a founder MAY draw; this one says what
+            // the run WILL do once aliases are read and defaults filled in. The two
+            // differ exactly where a run is easy to misread — `attn` in the pool but
+            // no time axis (attention impossible), an empty heads pool (the default),
+            // or a pool spelled `mha`/`dense`. Printed beside the pools, not only in
+            // the config file, so the numbers a reader audits are the resolved ones.
+            let resolved = crate::engine::reporting::resolved::resolved_rows(&self.config);
+            crate::utils::cfy::emit(&crate::utils::cfy::card(
+                "Resolved",
+                &crate::utils::cfy::kv(&resolved),
+                Some("what the pools above actually mean"),
+            ));
+
             // The trainer's own self-description: the only visible record of trainer-side
             // knobs (challenge trigger, schedules, clipping), which left with the trainer.
             if let Some(trainer) = self.header.trainer.as_ref() {

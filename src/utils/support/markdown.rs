@@ -160,10 +160,10 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
     if let Some(net) = net {
         // Full table: ID, Kind, In, Out, Linear, Activation, Combine, Std, Sources
         out.push_str(
-            "| ID | Kind | In | Out | Recur | Linear | Activation | Combine | Std | Sources |\n",
+            "| ID | Kind | In | Out | Recur | Linear | Activation | Combine | Std | Sources | Body |\n",
         );
         out.push_str(
-            "|----|------|----|-----|-------|--------|------------|---------|-----|---------|\n",
+            "|----|------|----|-----|-------|--------|------------|---------|-----|---------|------|\n",
         );
         let looping: Vec<usize> = crate::utils::graph_utils::looping_nodes(graph)
             .into_iter()
@@ -218,16 +218,17 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
                 .filter(|c| c.from.node == node.id)
                 .count();
             out.push_str(&format!(
-                "| {id} {kind}{marker} | {kind} | {ni} | {no} | {recur} | {in_dim} → {out_dim} | {act} | {combine} | {std} | {src_str} |\n",
+                "| {id} {kind}{marker} | {kind} | {ni} | {no} | {recur} | {in_dim} → {out_dim} | {act} | {combine} | {std} | {src_str} | {body} |\n",
                 id = i,
                 ni = ports_cell(node.num_inputs, in_wires),
                 no = ports_cell(node.num_outputs, out_wires),
+                body = crate::utils::graph_utils::body_label(node),
             ));
         }
     } else {
         // Topology-only table: no linear dims or sources
-        out.push_str("| ID | Kind | In | Out | Recur | Activation | Combine | Std | Dims |\n");
-        out.push_str("|----|------|----|-----|-------|------------|---------|-----|------|\n");
+        out.push_str("| ID | Kind | In | Out | Recur | Activation | Combine | Std | Dims | Body |\n");
+        out.push_str("|----|------|----|-----|-------|------------|---------|-----|------|------|\n");
         let looping: Vec<usize> = crate::utils::graph_utils::looping_nodes(graph)
             .into_iter()
             .map(|(i, _)| i)
@@ -262,10 +263,11 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
                 "no"
             };
             out.push_str(&format!(
-                "| {id} | {kind} | {ni} | {no} | {recur} | {act} | {combine} | {std} | {in_dim}→{out_dim} |\n",
+                "| {id} | {kind} | {ni} | {no} | {recur} | {act} | {combine} | {std} | {in_dim}→{out_dim} | {body} |\n",
                 id = node.id,
                 ni = ports_cell(node.num_inputs, in_wires),
                 no = ports_cell(node.num_outputs, out_wires),
+                body = crate::utils::graph_utils::body_label(node),
             ));
         }
     }
@@ -457,6 +459,7 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
                 .count();
             AsciiNode {
                 id: n.id,
+                attn_heads: crate::utils::graph_utils::attn_heads(n),
                 kind: n.kind,
                 num_inputs: n.num_inputs,
                 num_outputs: n.num_outputs,
@@ -470,7 +473,7 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
     out.push_str(&render_wire_diagram(&nodes, &graph.connections));
     out.push_str("```\n");
     out.push_str("\n> **Legend**:\n");
-    out.push_str("> - I=input  H=hidden  O=output\n");
+    out.push_str("> - I=input  H=hidden, linear body  A=hidden, attention body  O=output\n");
     out.push_str("> - `2w→2i/1o→5w` = wires→input ports / output ports→wires. A port is a SOCKET: on a graph built now every port carries exactly ONE wire, so `w == i` and `o == w`. A label repeats (`o1 o1`) only in a legacy blueprint saved before one-wire-per-socket. Every marker maps to exactly one wire\n");
     out.push_str("> - ->dim = output dimension\n");
     out.push_str("> - `x2` = recurrence: this hidden node runs its own layer a SECOND time (its pre-activation goes back through it). A label fact, not a wire — no wire count or hop marker includes it\n");
@@ -488,7 +491,8 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
     out.push_str("\n| **Box border thickness (Graph)** | node width (`hidden_dim`, scaled min→max within this net). |");
     out.push_str("\n| **Wire thickness (Graph)** | hop distance — thick = long-range skip, thin = neighbor. |");
     out.push_str("\n| **Box height (Wiring diagram)** | the node's port count (`max(i, o)`, scaled min→max within this net) — a tall box is a wide fan-in/fan-out node. Wire thickness is a Graph-only channel by design; in the text diagram, hop distance is the `N hops <<<<` marker in the edge list. |");
-    out.push_str("\n| **Box label (Graph)** | `H<id> <combine>→lin→<std> <dim>` — the node's internal ops in EXECUTION order: gather (a port whose source width differs is bridged) → `combine` → `lin` → `std` → dropout → per-port activation. Activation is NOT here: it lives on each outgoing arrow. |");
+    out.push_str("\n| **Box label (Graph)** | `H<id> <combine>→lin→<std> <dim>` — the node's internal ops in EXECUTION order: gather (a port whose source width differs is bridged) → `combine` → body → `std` → dropout → per-port activation. Activation is NOT here: it lives on each outgoing arrow. |");
+    out.push_str("\n| **Box shape (Graph) & kind letter (Wiring diagram)** | the node's BODY gene. A rectangle labelled `H<id> …→lin→…` (ASCII `H`) runs the dense map `x·Wᵀ + b`; a HEXAGON labelled `H<id> …→attn×<heads>→…` (ASCII `A`, trailing `attn×<heads>`) runs multi-head self-attention over the time axis. Shape is the channel a reader sees before reading any label, so the two bodies never look alike. |");
     out.push_str("\n| **Arrow label (Graph)** | the wire's own activation — per-port, so one node can emit `mish` to one neighbor and `tanh` to another. Equal labels from the same node = same signal; duplicates are impossible (dedup collapses them). |");
     out.push_str("\n| **Dashed stub `selu (input)` / `mish (orphan)`** | orphaned port — an input nothing feeds / an output nothing reads (mermaid's counterpart of the ASCII `*`). |");
     out.push_str("\n| **`in <n>` / `out <n>`** | dataset shape (fixed by the problem). |");
@@ -499,6 +503,7 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
     out.push_str("\n| **Nodes table → `In` / `Out` with `(Nw)`** | PORT counts; a parenthesised wire count appears only where the two differ (`Out 2 (3w)` = 2 ports, 3 wires). A graph built now is one-wire-per-socket, so a `(Nw)` cell can only come from a legacy blueprint — the wiring diagram draws one slot per WIRE, which is why its `Out` slots can outnumber its ports. |");
     out.push_str("\n| **Nodes table → `In` / `Out`** | PORT counts. Only a legacy blueprint can read `2 (3w)` — two ports carrying three wires, the same numbers the wiring diagram labels `2o→3w` and the edge list shows as a repeated port (`n0_o0` twice). A hidden/output row reads plain numbers because an input port carries exactly one wire. |");
     out.push_str("\n| **Nodes table → `Combine` / `Std`** | how multiple inputs are merged / whether they're normalized first. |");
+    out.push_str("\n| **Nodes table → `Body`** | the body gene: `lin` = the dense map, `attn×<heads>` = multi-head self-attention. The same fact the box shape encodes. Only a hidden node can carry attention; an Input/Output row always reads `lin`. |");
     out.push_str("\n| **Nodes table → `Recur`** | `yes` = this hidden node runs its own layer a SECOND time (its pre-activation goes back through it, shared weights); `no` = one pass — the gene is off, the node is Input/Output, or its widths differ (`64 → 48`). |");
     out.push_str("\n| **`x2` / `↻` (Wiring diagram, Graph)** | recurrence: the node loops once. `x2` is the ASCII label suffix; `↻` the mermaid label suffix and the dashed self-loop `n2 -.- n2`. Not a wire — wire counts and hop markers do not include it. |");
     out.push_str("\n| **Edge list & wiring diagram** | one line per wire, exact ports (`n0_o1 → n2_i0`); `<<<<` = long jump; `▶ ◀ *` = wired out / wired in / orphaned; a `loops (N):` header names the hidden nodes that loop (`x2`), and `[x2 source]` marks a wire leaving one. |");
@@ -1061,5 +1066,56 @@ mod tests {
         assert!(!md.contains("->4 x2"), "no wiring suffix:\n{md}");
         assert!(!md.contains("  loops ("), "no edge-list header:\n{md}");
         assert!(!md.contains("n1 -.- n1"), "no self-loop:\n{md}");
+    }
+
+    /// The BODY gene is also per node, and it is the one gene that changes what a node can
+    /// SEE. So a reader must be able to tell a dense node from an attention one without
+    /// opening the JSON: a distinct box SHAPE, a distinct kind letter, a distinct label and
+    /// a `Body` column — four channels, one fact.
+    #[test]
+    fn the_body_gene_shows_up_in_the_tables_and_the_diagrams() {
+        use crate::graph::node::{Node, NodeBodyGene};
+        let mut g = Topology::new(
+            22,
+            Some(TopologyOptions {
+                input_dim: Some(4),
+                output_dim: Some(4),
+                dropout_prob: 0.0,
+                seq_len: Some(4),
+                ..Default::default()
+            }),
+        );
+        g.nodes.push(Node::new_input(0, 1));
+        g.nodes.push(Node::new_hidden(1, 1, 1));
+        g.nodes.push(Node::new_hidden(2, 1, 1));
+        g.nodes.push(Node::new_output(3, 1, 1));
+        g.nodes[0].hidden_dim = Some(4);
+        g.nodes[1].hidden_dim = Some(4);
+        g.nodes[2].hidden_dim = Some(4);
+        g.nodes[1].body = NodeBodyGene::Attn { heads: 2 };
+        g.finalize();
+
+        let md = topology_markdown(&g, None);
+        assert!(md.contains("| Body |"), "the table names the gene:\n{md}");
+        assert!(
+            md.contains("| attn×2 |") && md.contains("| lin |"),
+            "one row per body:\n{md}"
+        );
+        assert!(
+            md.contains("n1 A " ) && md.contains("attn×2"),
+            "the wiring diagram letter and marker change:\n{md}"
+        );
+        assert!(
+            md.contains("n2 H "),
+            "a linear node keeps the H it always had:\n{md}"
+        );
+        assert!(
+            md.contains("n1{{\"H1 ") && md.contains("→attn×2→"),
+            "mermaid draws attention as a hexagon and names the body:\n{md}"
+        );
+        assert!(
+            md.contains("n2[\"H2 ") && md.contains("→lin→"),
+            "a linear node stays a rectangle:\n{md}"
+        );
     }
 }

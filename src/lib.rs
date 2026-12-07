@@ -77,8 +77,8 @@ pub use utils::tabular_data::{
 
 // ── sequence data (char vocabulary + cached token windows) ──────────
 pub use utils::seq_data::{
-    SeqCache, Vocab, WindowSpec, build_or_load as build_or_load_seq_cache, cache_key, load_cache,
-    load_tokens, windows as token_windows,
+    SeqCache, Vocab, WindowSpec, build_or_load as build_or_load_seq_cache, cache_key,
+    generate_text, load_cache, load_tokens, windows as token_windows,
 };
 
 // ── scoring helpers ──────────────────────────────────────────────────

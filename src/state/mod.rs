@@ -1,6 +1,7 @@
 //! State serialization and persistence for the race engine.
 
 pub mod persistence;
+mod store;
 
 pub use persistence::{
     ConfigSnapshot, EvalBench, FRONTIER_MANIFEST_SCHEMA, FrontierManifest, FrontierNet, NetMeta,

@@ -86,7 +86,9 @@ pub fn topology_mermaid(graph: &Topology) -> String {
             NodeKind::Hidden => {
                 let dim = node.hidden_dim.unwrap_or(8);
                 // Activation moves OFF the label (per-port ops belong on the wire); the label
-                // keeps the INTERNAL ops in execution order — combine → Linear → std — then width.
+                // keeps the INTERNAL ops in execution order — combine → body → std — then width.
+                // The body is `lin` (the dense map) or `attn×H`: a linear box keeps the plain
+                // rectangle it always had, so an attention-free diagram is unchanged.
                 let combine = node
                     .combine_op
                     .map(|c| c.to_string())
@@ -95,16 +97,24 @@ pub fn topology_mermaid(graph: &Topology) -> String {
                     .standardize
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| "identity".into());
+                let body = crate::utils::graph_utils::body_label(node);
                 // `↻` on the box, the same fact the Nodes table's `Recur` column states.
                 let loop_mark = if looping.contains(&node.id) {
                     " ↻"
                 } else {
                     ""
                 };
-                format!(
-                    "n{}[\"H{} {}→lin→{} {}{loop_mark}\"]",
-                    node.id, node.id, combine, std, dim
-                )
+                let text = format!(
+                    "H{} {}→{}→{} {}{loop_mark}",
+                    node.id, combine, body, std, dim
+                );
+                if body == "lin" {
+                    format!("n{}[\"{}\"]", node.id, text)
+                } else {
+                    // A HEXAGON for an attention body: shape is the channel a reader sees
+                    // before reading any label, so the two bodies never look alike.
+                    format!("n{}{{{{\"{}\"}}}}", node.id, text)
+                }
             }
             NodeKind::Output => {
                 // Same ordered shape, prefixed `out`; the readout's activation is
@@ -118,9 +128,10 @@ pub fn topology_mermaid(graph: &Topology) -> String {
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| "identity".into());
                 format!(
-                    "n{}[\"out {}→lin→{} {}\"]",
+                    "n{}[\"out {}→{}→{} {}\"]",
                     node.id,
                     combine,
+                    crate::utils::graph_utils::body_label(node),
                     std,
                     graph.options.output_dim.unwrap_or(1)
                 )

@@ -21,13 +21,13 @@ fn render(header: Option<&[&str]>, rows: &[Vec<String>]) -> String {
 }
 
 /// Render a `header` + `rows` table in the engine's compact UTF-8 style.
-pub(crate) fn table(header: &[&str], rows: &[Vec<String>]) -> String {
+pub fn table(header: &[&str], rows: &[Vec<String>]) -> String {
     render(Some(header), rows)
 }
 
 /// A vertical two-column key/value table — the workhorse for parameter blocks
 /// (the run manifest and each section). Headerless on purpose (see [`render`]).
-pub(crate) fn kv(rows: &[(String, String)]) -> String {
+pub fn kv(rows: &[(String, String)]) -> String {
     let cells: Vec<Vec<String>> = rows
         .iter()
         .map(|(k, v)| vec![k.clone(), v.clone()])
@@ -50,7 +50,7 @@ const TABLE_CHROME: usize = 18;
 
 /// Hard-wrap `text` at `width` COLUMNS (chars, not bytes: `·`, `Δ` and `na` are one column
 /// several bytes).
-pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut len = 0usize;
@@ -87,7 +87,7 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 /// The [`table`] whose SECOND column is prose: a real header row, values wrapped so the WHOLE block stays near [`PROSE_WIDTH`].
-pub(crate) fn table_wrapped(header: &[&str], rows: &[(String, String)]) -> String {
+pub fn table_wrapped(header: &[&str], rows: &[(String, String)]) -> String {
     let key_width = rows
         .iter()
         .map(|(k, _)| k.chars().count())
@@ -116,7 +116,7 @@ pub(crate) fn banner(title: &str) -> String {
 
 /// A titled card: banner, table body, then an optional footnote (where prose is summarized rather
 /// than left as a paragraph).
-pub(crate) fn card(title: &str, body: &str, note: Option<&str>) -> String {
+pub fn card(title: &str, body: &str, note: Option<&str>) -> String {
     let mut s = banner(title);
     s.push('\n');
     s.push_str(body);

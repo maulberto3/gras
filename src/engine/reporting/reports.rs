@@ -506,6 +506,21 @@ impl CoreEngine {
         ranked.iter().take(k).cloned().collect()
     }
 
+    /// The champion's LIVE network (best first), or `None` before anything was graded.
+    ///
+    /// eli5: the same net the stop card's first row names, handed out so a caller can
+    /// USE the winner — today, to print what the language model writes. Read only: a
+    /// caller cannot train or mutate the run's state through it.
+    pub fn champion_network(&self) -> Option<&crate::graph::network::Network> {
+        let (hash, _) = self.champion_ranked().next()?;
+        self.networks.get(hash.as_str())
+    }
+
+    /// The device the run trained on: the one a caller must build inputs on.
+    pub fn device(&self) -> flodl::Device {
+        self.config.device()
+    }
+
     /// Snapshot the champion set into `self.champions` before any writing,
     /// `champion_hashes()` reflects exactly what the writers iterate.
     pub(crate) fn record_champions(&mut self) {

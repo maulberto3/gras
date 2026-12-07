@@ -20,7 +20,8 @@ mod common;
 use std::path::PathBuf;
 
 use gras::prelude::*;
-use gras::{NlpTrainer, WindowSpec, build_or_load_seq_cache, next_token_nll};
+use gras::utils::cfy;
+use gras::{NlpTrainer, WindowSpec, build_or_load_seq_cache, generate_text, next_token_nll};
 
 /// The crate's own README — real English prose, no download, no licence question.
 const DEFAULT_CORPUS: &str = "README.md";
@@ -114,6 +115,16 @@ struct Cli {
     #[arg(long, value_name = "P", default_value_t = 0.0, help_heading = "Search space")]
     dropout: f32,
 
+    /// Characters the champion writes after the race (greedy, one at a time).
+    /// eli5: `0` turns the card off; anything else is appended to `--prompt` and
+    /// printed once the race's final table is done.
+    #[arg(long, value_name = "N", default_value_t = 240, help_heading = "Inference")]
+    generate: usize,
+
+    /// Text the champion continues. Its last `--seq-len` characters are the window.
+    #[arg(long, value_name = "TEXT", default_value = "The ", help_heading = "Inference")]
+    prompt: String,
+
     /// The shared engine flags (pop, resume, run dir, optimizer, precision, …).
     #[command(flatten)]
     engine: common::EngineArgs,
@@ -163,7 +174,7 @@ fn main() {
     let trainer = NlpTrainer::new().with_optimizer(cli.train.kind());
 
     // STEP 3 — the race, with the data's own widths: V characters in, V out.
-    let builder = common::engine_config(nlp_race_config_builder(), &cli.engine, log_level)
+    let config = common::engine_config(nlp_race_config_builder(), &cli.engine, log_level)
         .set_run_name(cli.run_name.clone())
         .set_topology_min_hidden_num_nodes(cli.nodes_min)
         .set_topology_max_hidden_num_nodes(cli.nodes_max)
@@ -172,18 +183,18 @@ fn main() {
         .set_topology_input_dim(vocab_size)
         .set_topology_output_dim(vocab_size)
         .set_topology_min_outputs_per_node(cli.hidden_min)
-        .set_topology_max_outputs_per_node(cli.hidden_max);
-    let mut config = builder.build();
-    // eli5: the fixed tables (rope rows, causal mask) are sized from `seq_len`; a
-    // net built for one `T` refuses any other.
-    config.topology.options.seq_len = Some(cli.seq_len);
-    // eli5: with `V -> V`, input and output widths are equal, which would switch on
-    // the whole-graph recurrence sweep — an extra pass nobody asked for.
-    config.topology.options.recur = false;
-    // The BODY pool: which transform a hidden node may get. `linear` alone keeps the
-    // historical nets, so a run without `--body-pool attn` reproduces what it always was.
-    config.topology.body_pool = cli.body_pool.clone();
-    config.topology.heads_pool = cli.heads_pool.clone();
+        .set_topology_max_outputs_per_node(cli.hidden_max)
+        // eli5: the fixed tables (rope rows, causal mask) are sized from `seq_len`; a
+        // net built for one `T` refuses any other.
+        .set_topology_seq_len(cli.seq_len)
+        // eli5: with `V -> V`, input and output widths are equal, which would switch on
+        // the whole-graph recurrence sweep — an extra pass nobody asked for.
+        .set_topology_recur(false)
+        // The BODY pool: which transform a hidden node may get. `linear` alone keeps the
+        // historical nets, so a run without `--body-pool attn` reproduces what it always was.
+        .set_topology_body_pool(&cli.body_pool)
+        .set_topology_heads_pool(cli.heads_pool.iter().copied())
+        .build();
 
     let engine = match &cli.engine.resume {
         Some(dir) => NlpEngine::resume_from(dir.clone(), fitness, trainer).map(|mut engine| {
@@ -213,5 +224,44 @@ fn main() {
     match engine.run() {
         Ok(reason) => println!("Race stopped: {reason:?}"),
         Err(e) => eprintln!("race error: {e}"),
+    }
+
+    // STEP 4 — inference: what the champion actually writes.
+    // eli5: the table above ranked nets by next-character loss. This is that number
+    // made readable — the winner reads the last T characters of the prompt and
+    // appends one character at a time. It runs AFTER the final table on purpose: the
+    // table answers "which net won", this answers "what did it learn".
+    if cli.generate > 0 {
+        let Some(net) = engine.champion_network() else {
+            eprintln!("generation skipped: no champion was graded");
+            return;
+        };
+        match generate_text(
+            net,
+            &cache.vocab,
+            &cli.prompt,
+            cli.generate,
+            cli.seq_len,
+            engine.device(),
+        ) {
+            Ok(text) => {
+                // A table cell is one line, so a generated newline is printed as ` ↵ `
+                // rather than breaking the frame.
+                let body = cfy::kv(&[
+                    ("prompt".to_string(), cli.prompt.clone()),
+                    ("chars".to_string(), cli.generate.to_string()),
+                    ("continuation".to_string(), text.replace('\n', " ↵ ")),
+                ]);
+                println!(
+                    "{}",
+                    cfy::card(
+                        "Generation (greedy)",
+                        &body,
+                        Some("the champion's own text, one argmax character at a time"),
+                    )
+                );
+            }
+            Err(e) => eprintln!("generation failed: {e}"),
+        }
     }
 }

@@ -23,7 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use flodl::tensor::Result;
-use flodl::{Device, Tensor};
+use flodl::{Device, Tensor, Variable};
 
 use crate::utils::error::DataError;
 use crate::utils::tabular_data::{
@@ -359,6 +359,66 @@ pub fn build_or_load(corpus: &Path, root: &Path, spec: WindowSpec) -> Result<Seq
     })
 }
 
+// ── generation ────────────────────────────────────────────────────────────
+
+/// Greedy generation: play a trained net forward, one character at a time.
+///
+/// eli5: training asked "given these T characters, what comes next?". This asks the
+/// same question of the TRAINED net, takes its best answer, appends it, and slides
+/// the window — so the result is the net's own continuation of the prompt.
+///
+/// Greedy (argmax) on purpose: a card shows what the model is most sure of, not a
+/// sample of its noise. Temperature and top-k belong in a sampling API, not here.
+///
+/// The window is always exactly `seq_len` wide, because the net was built for one `T`
+/// and refuses any other: a shorter prompt is padded on the LEFT with [`UNK_ID`], and
+/// only the last `seq_len` ids survive once the prompt is longer.
+pub fn generate_text(
+    net: &crate::graph::network::Network,
+    vocab: &Vocab,
+    prompt: &str,
+    steps: usize,
+    seq_len: usize,
+    device: Device,
+) -> Result<String> {
+    use flodl::nn::Module;
+    let classes = vocab.len();
+    let mut ids = vocab.encode(prompt);
+    let mut out = String::new();
+    for _ in 0..steps {
+        // Window = the last `seq_len` ids, left-padded with the placeholder.
+        let window: Vec<usize> = if ids.len() >= seq_len {
+            ids[ids.len() - seq_len..].to_vec()
+        } else {
+            let mut padded = vec![UNK_ID; seq_len - ids.len()];
+            padded.extend_from_slice(&ids);
+            padded
+        };
+        // One-hot `[1, T, V]` — the shape the Input node's dense map expects.
+        let mut flat = vec![0.0f32; seq_len * classes];
+        for (t, &id) in window.iter().enumerate() {
+            flat[t * classes + id] = 1.0;
+        }
+        let x = Variable::new(
+            Tensor::from_f32(&flat, &[1, seq_len as i64, classes as i64], device)?,
+            false,
+        );
+        let y = net.forward(&x)?;
+        let logits = y.data().to_f32_vec()?;
+        // The LAST time step is the prediction for the character AFTER the window.
+        let last = &logits[(seq_len - 1) * classes..seq_len * classes];
+        let pick = last
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(i, _)| i)
+            .unwrap_or(UNK_ID);
+        ids.push(pick);
+        out.push_str(&vocab.decode(&[pick]));
+    }
+    Ok(out)
+}
+
 /// Read `meta.json`, or `None` when the directory has none (first run, or a
 /// half-written cache from a killed process).
 fn read_meta(dir: &Path) -> Option<CacheMeta> {
@@ -524,5 +584,54 @@ mod tests {
         let again = build_or_load(&corpus, &root.join("attn"), spec).unwrap();
         assert!(again.rebuilt, "a forged meta must trigger a rebuild");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Generation is GREEDY, so two runs on the same weights and prompt must agree
+    /// character for character — that is the whole determinism claim the card makes.
+    /// The window is also always exactly `T` wide: a shorter prompt is padded, and a
+    /// longer one keeps only its tail, or the net (built for one `T`) would refuse it.
+    #[test]
+    fn generation_is_deterministic_and_always_feeds_a_full_window() {
+        use crate::graph::network::Network;
+        use crate::graph::topology::{Connection, Port, Topology, TopologyOptions};
+        use crate::graph::node::Node;
+
+        let vocab = Vocab::from_text("abc");
+        let mut g = Topology::new(1, Some(TopologyOptions {
+            input_dim: Some(vocab.len()),
+            output_dim: Some(vocab.len()),
+            dropout_prob: 0.0,
+            ..Default::default()
+        }));
+        g.nodes.push(Node::new_input(0, 1));
+        g.nodes.push(Node::new_hidden(1, 1, 1));
+        g.nodes.push(Node::new_output(2, 1, 1));
+        g.nodes[0].hidden_dim = Some(vocab.len());
+        g.nodes[1].hidden_dim = Some(vocab.len());
+        g.connections.push(Connection {
+            from: Port { node: 0, index: 0 },
+            to: Port { node: 1, index: 0 },
+        });
+        g.connections.push(Connection {
+            from: Port { node: 1, index: 0 },
+            to: Port { node: 2, index: 0 },
+        });
+        g.finalize();
+        let net = Network::build(&g, Device::CPU).expect("a linear genome builds");
+
+        // A prompt LONGER than the window still runs: only the last 4 ids survive.
+        let first = generate_text(&net, &vocab, "abcabcabc", 6, 4, Device::CPU).unwrap();
+        assert_eq!(first.chars().count(), 6, "one character per step");
+        let second = generate_text(&net, &vocab, "abcabcabc", 6, 4, Device::CPU).unwrap();
+        assert_eq!(first, second, "greedy decoding is deterministic");
+
+        // A prompt SHORTER than the window is left-padded, not refused.
+        assert_eq!(
+            generate_text(&net, &vocab, "a", 3, 4, Device::CPU)
+                .unwrap()
+                .chars()
+                .count(),
+            3
+        );
     }
 }
