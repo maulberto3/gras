@@ -332,7 +332,7 @@ struct Cli {
     )]
     stop_accuracy: f32,
 
-    /// Clocks the best score may sit still (no gain over 0.01) before the race stops — no bar of
+    /// Clocks the best score may sit still (no gain over 0.001) before the race stops — no bar of
     /// its own, so it also fires below the bar above; `0` = no-change stop off.
     #[arg(long, value_name = "N", default_value_t = 40, help_heading = "Stop")]
     stop_patience: usize,
