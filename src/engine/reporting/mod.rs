@@ -55,9 +55,26 @@ impl CoreEngine {
         let dim = self.meta_ctx.input_dim.max(1);
         // Values never change a forward's cost, so zeros keep the sweep off the RNG and off the
         // dataset: a timing run must not perturb the race's own streams.
-        let data = vec![0.0f32; rows * dim];
-        let shape = [rows as i64, dim as i64];
-        let input = match flodl::Tensor::from_f32(&data, &shape, self.config.device()) {
+        //
+        // eli5: mimic ONE sample of the run's own dataset instead of assuming a flat float
+        // row. An embedding run reads Int64 ids `[rows, time]`, and a one-hot sequence keeps
+        // its own time axis; zero is a legal id (row 0) and a legal feature value, so the
+        // timing input stays synthetic without changing rank or dtype.
+        let (shape, dtype) = match &self.dataset {
+            Some(ds) => {
+                let mut shape = ds.inputs.shape().to_vec();
+                if let Some(row) = shape.first_mut() {
+                    *row = rows as i64;
+                }
+                (shape, ds.inputs.dtype())
+            }
+            None => (vec![rows as i64, dim as i64], flodl::DType::Float32),
+        };
+        let opts = flodl::TensorOptions {
+            dtype,
+            device: self.config.device(),
+        };
+        let input = match flodl::Tensor::zeros(&shape, opts) {
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!("eval bench input build failed: {e}");

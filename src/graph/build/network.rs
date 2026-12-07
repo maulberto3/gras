@@ -546,6 +546,17 @@ mod tests {
         assert_eq!(blob[0] as usize, 3, "table + readout weight + readout bias");
     }
 
+    /// Regression: the eval bench must not cast an embedding net's token ids to the
+    /// net's float dtype — doing so turns indices into numbers and the lookup refuses
+    /// the batch, which surfaced as `eval bench failed` at stop.
+    #[test]
+    fn bench_eval_preserves_embedding_token_ids() {
+        let mut net = Network::build(&embedding_graph(7), Device::CPU).unwrap();
+        let ids = Tensor::from_i64(&[0, 1, 95, 3], &[2, 2], Device::CPU).unwrap();
+        crate::utils::race_steps::bench_eval_forward(&mut net, &ids, 1, 2)
+            .expect("the eval bench must keep Int64 token ids Int64");
+    }
+
     /// Transplant is how a crossover child inherits: paired nodes take the donor's
     /// trained tensors, so the child no longer re-rolls them.
     #[test]

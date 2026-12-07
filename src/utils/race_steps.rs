@@ -200,7 +200,9 @@ pub fn bench_eval_forward(
     let reps = reps.max(1);
     net.eval();
     let dtype = net.dtype();
-    let input = if input.dtype() == dtype {
+    // eli5: token ids are INDICES, not numbers — casting them to the net's float dtype
+    // would erase which table row to read, so an `Int64` batch keeps its dtype.
+    let input = if input.dtype() == dtype || input.dtype() == flodl::DType::Int64 {
         input.clone()
     } else {
         input.to_dtype(dtype)?
