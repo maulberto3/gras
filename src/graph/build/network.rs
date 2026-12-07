@@ -335,12 +335,15 @@ impl Network {
         let batch = input.data().shape()[0];
         // eli5: on a token batch `[batch, time, width]` the fallback also has to
         // carry TIME, or an unwired node hands a rank-2 tensor to a rank-3 net.
+        // An embedding net is the exception the rank test cannot see: its RAW input
+        // is `[batch, time]` ids, but the table makes every layer rank 3, so dim 1
+        // is the time axis there too.
         let seq = input
             .data()
             .shape()
             .get(1)
             .copied()
-            .filter(|_| input.data().shape().len() >= 3);
+            .filter(|_| input.data().shape().len() >= 3 || self.input_is_embedding());
         let mut port_outputs: HashMap<(usize, usize), Variable> = HashMap::new();
         let mut output_base: Option<Variable> = None;
 
@@ -1461,6 +1464,60 @@ mod var_dim_test {
         assert!(
             unmasked_spread > 1e-6,
             "control: without masks the same net DOES see feature 0 (spread {unmasked_spread})"
+        );
+    }
+
+    #[test]
+    fn unwired_attention_node_keeps_the_time_axis_with_embedding_input() {
+        // Regression: an embedding Input reads rank-2 ids, so taking the sequence axis
+        // from the RAW input rank dropped TIME from the zero fallback of a node with no
+        // wired port; the attention node then refused `[batch, width]`.
+        let opts = crate::graph::topology::TopologyOptions {
+            input_dim: Some(8),
+            output_dim: Some(8),
+            seq_len: Some(4),
+            embedding_dim: Some(4),
+            ..Default::default()
+        };
+        let mut graph = Topology::new(7, Some(opts));
+        graph.nodes.push(Node::new_input(0, 1));
+        // `finalize` normally stamps this from `embedding_dim`; the graph is hand-wired
+        // here so the embedding body is set directly.
+        graph.nodes[0].body = crate::graph::node::NodeBodyGene::Embedding { dim: 4 };
+        let mut wired = Node::new_hidden(1, 1, 1);
+        wired.hidden_dim = Some(4);
+        wired.body = crate::graph::node::NodeBodyGene::Attn { heads: 1 };
+        graph.nodes.push(wired);
+        // Reachable through its output wire, but no wire feeds it: the fallback path.
+        let mut unwired = Node::new_hidden(2, 1, 1);
+        unwired.hidden_dim = Some(4);
+        unwired.body = crate::graph::node::NodeBodyGene::Attn { heads: 1 };
+        graph.nodes.push(unwired);
+        graph.nodes.push(Node::new_output(3, 2, 1));
+        graph.connections.push(Connection {
+            from: Port { node: 0, index: 0 },
+            to: Port { node: 1, index: 0 },
+        });
+        graph.connections.push(Connection {
+            from: Port { node: 1, index: 0 },
+            to: Port { node: 3, index: 0 },
+        });
+        graph.connections.push(Connection {
+            from: Port { node: 2, index: 0 },
+            to: Port { node: 3, index: 1 },
+        });
+
+        let net = Network::build(&graph, Device::CPU).unwrap();
+        let ids: Vec<i64> = (0..8).collect();
+        let input = Variable::new(
+            Tensor::from_i64(&ids, &[2, 4], Device::CPU).unwrap(),
+            false,
+        );
+        let out = net.forward(&input).unwrap();
+        assert_eq!(
+            out.shape(),
+            &[2, 4, 8],
+            "the zero fallback must carry the time axis the embedding created"
         );
     }
 }
