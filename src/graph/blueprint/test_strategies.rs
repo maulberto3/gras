@@ -31,6 +31,7 @@
                     feature_split: None,
                     weight_seed: None,
                     seq_len: None,
+                    embedding_dim: None,
                 },
             )
     }

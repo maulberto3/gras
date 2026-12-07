@@ -1104,8 +1104,13 @@ impl CoreEngine {
         opts.output_dim = Some(self.header.output_dim);
         // Immigrants draw their split from the same pool the founders did,
         // population keeps every policy reachable, not just the ones it started
-        opts.feature_split =
-            crate::engine::founding::population::draw_feature_split(&self.config, &mut rng);
+        // eli5: an embedding Input node reads ids — there are no one-hot columns
+        // to split, so the immigrant records NO split instead of an unbuildable one.
+        opts.feature_split = if opts.embedding_dim.is_some() {
+            None
+        } else {
+            crate::engine::founding::population::draw_feature_split(&self.config, &mut rng)
+        };
         // The topology's internal rng must also derive from the run seed,
         // random child with the same n_hidden is structurally identical.
         let topo_seed = derive_seed(self.header.run_seed, clock * 1024 + child_idx) as usize;

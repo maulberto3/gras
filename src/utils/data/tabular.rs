@@ -81,6 +81,15 @@ impl Dataset {
         self.targets.dtype() == DType::Int64
     }
 
+    /// True when the INPUT is a batch of token ids (`Int64`, `[n, time]`) for an
+    /// embedding front-end, not a width of features.
+    ///
+    /// eli5: just like id targets, an id input says WHICH token and never how big
+    /// the vocabulary is — the topology has to be told `input_dim = vocab`.
+    pub fn inputs_are_ids(&self) -> bool {
+        self.inputs.dtype() == DType::Int64
+    }
+
     /// Build a dataset from tensors already in memory — the same pair [`load_dataset`] returns,
     /// with no directory in between.
     pub fn from_tensors(inputs: Tensor, targets: Tensor) -> Result<Dataset> {
@@ -106,7 +115,9 @@ impl Dataset {
     /// The engine calls this on load to match the network's dtype.
     pub fn to_dtype(&self, dtype: DType) -> Result<Dataset> {
         let cast = |t: &Tensor| -> Result<Tensor> {
-            if t.dtype() == dtype {
+            // eli5: ids are INDICES, not arithmetic — casting them to a float
+            // width would round a token number and read the wrong row later.
+            if t.dtype() == dtype || t.dtype() == DType::Int64 {
                 Ok(t.clone())
             } else {
                 t.to_dtype(dtype)
@@ -124,6 +135,10 @@ impl Dataset {
         let transfer = |t: &Tensor| -> Result<Tensor> {
             if t.device() == device {
                 Ok(t.clone())
+            } else if t.dtype() == DType::Int64 {
+                // eli5: an id tensor must move as ids; a round-trip through f32
+                // would lose exactly what makes it an index.
+                Tensor::from_i64(&t.to_i64_vec()?, &t.shape(), device)
             } else {
                 let data = t.to_f32_vec()?;
                 Tensor::from_f32(&data, &t.shape(), device)

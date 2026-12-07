@@ -29,7 +29,13 @@ fn draw_topology(config: &RaceConfig, run_seed: u64, ordinal: usize) -> Topology
     opts.weight_seed = Some(crate::utils::seed::weight_seed(run_seed));
     let n_hidden = rng.usize(opts.min_hidden_num_nodes..=opts.max_hidden_num_nodes);
     // The split is a POOL draw: none, random or exclusive can enter the population.
-    let feature_split = draw_feature_split(config, &mut rng);
+    // eli5: an embedding Input node reads ids, so there are no one-hot columns to
+    // split — the run draws no split at all rather than record one it cannot build.
+    let feature_split = if opts.embedding_dim.is_some() {
+        None
+    } else {
+        draw_feature_split(config, &mut rng)
+    };
     opts.feature_split = feature_split;
     // The wiring gene: how much of the raw input this individual's hidden layer may read.
     opts.input_reach = opts.draw_input_reach(&mut rng);

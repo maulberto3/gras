@@ -13,6 +13,7 @@ use crate::utils::error::NetworkError;
 use crate::graph::inventory::{LayerInventory, PieceKind};
 use crate::graph::op::NodeBody;
 use crate::graph::op::attn::AttnBody;
+use crate::graph::op::embedding::EmbeddingBody;
 use crate::graph::topology::{Port, Topology};
 
 // ── NetworkOptions — execution knobs ──────────────────────────────────────
@@ -166,6 +167,26 @@ impl Network {
                 // builder is the one place that knows a body exists before the
                 // network does. The gene picks it; every rejection is an `Err`,
                 // never a panic, because a bad blueprint must not kill a race.
+                if let Some(dim) = node.body.embedding_dim() {
+                    if node.kind != crate::graph::node::NodeKind::Input {
+                        return Err(flodl::tensor::TensorError::new(&format!(
+                            "embedding on node n{}: only the INPUT node reads token ids",
+                            node.id
+                        )));
+                    }
+                    // The vocabulary is the raw input width; `dim` is one row's width.
+                    let body = if let Some(inv) = inventory.as_deref_mut() {
+                        let vals = inv.piece(PieceKind::Layer, in_dim, dim);
+                        EmbeddingBody::from_values(vals, in_dim, dim, device, dtype)?
+                    } else {
+                        let mut body = EmbeddingBody::new(in_dim, dim, device, dtype)?;
+                        if let Some(rng) = rng.as_deref_mut() {
+                            body.seed_from(rng)?;
+                        }
+                        body
+                    };
+                    return Ok(NodeBody::from_embedding(body));
+                }
                 if let Some(heads) = node.body.heads() {
                     if node.kind != crate::graph::node::NodeKind::Hidden {
                         return Err(flodl::tensor::TensorError::new(&format!(
@@ -344,8 +365,16 @@ impl Network {
             })
             .collect();
         // The NETWORK-level sweep is the wider loop and still needs the input width to fit the
-        // output width, or the feedback would not fit the first layer.
-        let recur_outer = topo.recur && node_dims[0].0 == node_dims[output_node].1;
+        // output width, or the feedback would not fit the first layer. An embedding input is
+        // exempt: its first layer reads IDS, so the float output cannot come back in — the
+        // hidden-node loops stay, the whole-graph sweep stays off.
+        let input_embeds = graph
+            .nodes
+            .first()
+            .map(|n| n.body.is_embedding())
+            .unwrap_or(false);
+        let recur_outer =
+            topo.recur && !input_embeds && node_dims[0].0 == node_dims[output_node].1;
         let name = format!("network_{}_{}", graph.id, fastrand::u64(..));
         debug!(
             "Network::build -- {} port_proj_levels, dims={:?}",

@@ -1649,6 +1649,7 @@ mod tests {
                 feature_split: None,
                 weight_seed: None,
                 seq_len: None,
+                embedding_dim: None,
             }),
         );
         topo.nodes.push(crate::graph::node::Node::new_input(0, 2));

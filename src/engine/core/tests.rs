@@ -69,6 +69,7 @@ fn tiny_topology(seed: usize) -> Topology {
             feature_split: None,
             weight_seed: None,
             seq_len: None,
+            embedding_dim: None,
         }),
     );
     topo.nodes.push(Node::new_input(0, 2));
@@ -1354,6 +1355,7 @@ fn flat_topology(seed: usize) -> Topology {
             feature_split: None,
             weight_seed: None,
             seq_len: None,
+            embedding_dim: None,
         }),
     );
     topo.nodes.push(Node::new_input(0, 2));

@@ -97,6 +97,14 @@ pub struct TopologyOptions {
     /// hint: a net built for 64 must reject a 128-token batch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq_len: Option<usize>,
+    /// EMBEDDING FRONT-END: when set, every Input node becomes a lookup table of
+    /// `[input_dim, embedding_dim]` that reads token IDS instead of a one-hot.
+    ///
+    /// eli5: `input_dim` is then the VOCABULARY (`V`), and this number is how wide
+    /// one token's vector is. `None` is the historical one-hot `Linear(V → hidden)`,
+    /// so a run that does not ask for it serialises exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_dim: Option<usize>,
 }
 
 // `dropout_prob: f32` isn't `Eq`/`Hash`, so these are manual: every other field compares normally,
@@ -120,6 +128,7 @@ impl PartialEq for TopologyOptions {
             && self.unique_source_per_target == other.unique_source_per_target
             && self.feature_split == other.feature_split
             && self.seq_len == other.seq_len
+            && self.embedding_dim == other.embedding_dim
     }
 }
 
@@ -144,6 +153,7 @@ impl std::hash::Hash for TopologyOptions {
         self.unique_source_per_target.hash(state);
         self.feature_split.hash(state);
         self.seq_len.hash(state);
+        self.embedding_dim.hash(state);
     }
 }
 
@@ -261,6 +271,7 @@ impl Default for TopologyOptions {
             feature_split: None,
             weight_seed: None,
             seq_len: None,
+            embedding_dim: None,
         }
     }
 }

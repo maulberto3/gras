@@ -16,7 +16,19 @@ impl Topology {
         // Step 1: build_skeleton — ensure Input + Output nodes exist
         self.ensure_scaffold();
 
-        // Step 2: fill_dims — resolve per-node hidden_dim (None -> graph default)
+        // Step 2: the embedding gene comes from the OPTIONS, not from the wiring:
+        // every Input node reads the same raw batch, so they all get the table.
+        // eli5: stamping it here means a founder, a crossover child and a blueprint
+        // loaded from JSON all agree without each remembering to set it.
+        if let Some(dim) = self.options.embedding_dim {
+            for node in self.nodes.iter_mut() {
+                if node.kind == NodeKind::Input {
+                    node.body = NodeBodyGene::Embedding { dim };
+                }
+            }
+        }
+
+        // Step 2b: fill_dims — resolve per-node hidden_dim (None -> graph default)
         self.resolve_dims();
 
         // Step 3: mark_ports — refresh port labels for display

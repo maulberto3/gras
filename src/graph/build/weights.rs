@@ -127,7 +127,13 @@ impl Network {
             dtype: self.dtype(),
             device,
         };
-        let mut probe = Variable::new(Tensor::zeros(&[1, self.input_dim as i64], opts)?, false);
+        // eli5: an embedding net's input is ids, so the zero probe is `Int64`
+        // (a single token) rather than a zero row of `input_dim` floats.
+        let mut probe = if self.input_is_embedding() {
+            Variable::new(Tensor::from_i64(&[0], &[1, 1], device)?, false)
+        } else {
+            Variable::new(Tensor::zeros(&[1, self.input_dim as i64], opts)?, false)
+        };
         let sweeps = 1 + usize::from(self.recur_outer);
         let mut prev: Option<Vec<f32>> = None;
         let mut curve = Vec::with_capacity(sweeps);

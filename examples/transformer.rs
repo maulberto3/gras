@@ -21,7 +21,10 @@ use std::path::PathBuf;
 
 use gras::prelude::*;
 use gras::utils::cfy;
-use gras::{NlpTrainer, WindowSpec, build_or_load_seq_cache, generate_text, next_token_nll};
+use gras::{
+    InputForm, NlpTrainer, WindowSpec, build_or_load_seq_cache_with, generate_text,
+    next_token_nll,
+};
 
 /// The crate's own README — real English prose, no download, no licence question.
 const DEFAULT_CORPUS: &str = "README.md";
@@ -115,6 +118,14 @@ struct Cli {
     #[arg(long, value_name = "P", default_value_t = 0.0, help_heading = "Search space")]
     dropout: f32,
 
+    /// EMBEDDING front-end: build the Input node as a `[V, dim]` lookup table and
+    /// feed it token ids instead of one-hot rows.
+    /// eli5: the table stores one vector per character, so the huge
+    /// `[n, T, V]` one-hot tensor never exists — the same maths, far less memory,
+    /// and the only way a big vocabulary stays buildable.
+    #[arg(long, value_name = "DIM", help_heading = "Search space")]
+    emb: Option<usize>,
+
     /// Characters the champion writes after the race (greedy, one at a time).
     /// eli5: `0` turns the card off; anything else is appended to `--prompt` and
     /// printed once the race's final table is done.
@@ -152,7 +163,13 @@ fn main() {
         seq_len: cli.seq_len,
         windows: cli.windows,
     };
-    let cache = match build_or_load_seq_cache(&cli.corpus, &cli.cache_dir, spec) {
+    // eli5: an embedding net reads ids, a Linear Input node reads one-hot rows, so
+    // the cache's input shape follows the body — the two never share a folder.
+    let form = match cli.emb {
+        Some(_) => InputForm::Ids,
+        None => InputForm::OneHot,
+    };
+    let cache = match build_or_load_seq_cache_with(&cli.corpus, &cli.cache_dir, spec, form) {
         Ok(cache) => cache,
         Err(e) => common::die(format!("cannot build the sequence cache: {e}")),
     };
@@ -174,7 +191,7 @@ fn main() {
     let trainer = NlpTrainer::new().with_optimizer(cli.train.kind());
 
     // STEP 3 — the race, with the data's own widths: V characters in, V out.
-    let config = common::engine_config(nlp_race_config_builder(), &cli.engine, log_level)
+    let builder = common::engine_config(nlp_race_config_builder(), &cli.engine, log_level)
         .set_run_name(cli.run_name.clone())
         .set_topology_min_hidden_num_nodes(cli.nodes_min)
         .set_topology_max_hidden_num_nodes(cli.nodes_max)
@@ -193,8 +210,14 @@ fn main() {
         // The BODY pool: which transform a hidden node may get. `linear` alone keeps the
         // historical nets, so a run without `--body-pool attn` reproduces what it always was.
         .set_topology_body_pool(&cli.body_pool)
-        .set_topology_heads_pool(cli.heads_pool.iter().copied())
-        .build();
+        .set_topology_heads_pool(cli.heads_pool.iter().copied());
+    // eli5: the embedding is a front-end, not a hidden body — it is turned on by
+    // its own knob, and `input_dim` above is already the vocabulary it indexes.
+    let builder = match cli.emb {
+        Some(dim) => builder.set_topology_embedding_dim(dim),
+        None => builder,
+    };
+    let config = builder.build();
 
     let engine = match &cli.engine.resume {
         Some(dir) => NlpEngine::resume_from(dir.clone(), fitness, trainer).map(|mut engine| {

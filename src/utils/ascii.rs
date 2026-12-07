@@ -13,6 +13,10 @@ pub(crate) struct AsciiNode {
     /// Rendered as the `A` kind letter instead of `H` — the text diagram's version
     /// of the mermaid hexagon, so the two bodies never look alike.
     pub attn_heads: Option<usize>,
+    /// Row width when this node's body is an embedding table, `None` otherwise.
+    /// Rendered as the `E` kind letter and a trailing `emb→d`, the text version of
+    /// the mermaid cylinder.
+    pub embedding_dim: Option<usize>,
     /// Input/Hidden/Output role.
     pub kind: NodeKind,
     /// Input ports.
@@ -41,6 +45,7 @@ pub(crate) fn render_wire_diagram(nodes: &[AsciiNode], connections: &[Connection
     // `A` is a hidden node whose body is attention, `H` one whose body is the dense
     // map — same gene the mermaid diagram draws as a hexagon vs a rectangle.
     let kind_name = |n: &AsciiNode| match n.kind {
+        NodeKind::Input if n.embedding_dim.is_some() => "E",
         NodeKind::Input => "I",
         NodeKind::Hidden if n.attn_heads.is_some() => "A",
         NodeKind::Hidden => "H",
@@ -69,6 +74,10 @@ pub(crate) fn render_wire_diagram(nodes: &[AsciiNode], connections: &[Connection
             // Body, then loop, as trailing markers: `n3 A 1w→1i/1o→1w ->64 attn×4 x2`.
             let label = match n.attn_heads {
                 Some(heads) => format!("{label} attn×{heads}"),
+                None => label,
+            };
+            let label = match n.embedding_dim {
+                Some(dim) => format!("{label} emb→{dim}"),
                 None => label,
             };
             if n.loops {
@@ -476,6 +485,7 @@ mod tests {
         AsciiNode {
             id,
             attn_heads: None,
+            embedding_dim: None,
             kind,
             num_inputs,
             num_outputs,

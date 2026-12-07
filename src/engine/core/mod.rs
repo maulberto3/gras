@@ -333,8 +333,19 @@ impl CoreEngine {
             // `[n, time, features]` both answer the same question.
             let inferred_input_dim = dataset.dims().0;
             let targets_are_ids = dataset.targets_are_ids();
+            let inputs_are_ids = dataset.inputs_are_ids();
             let inferred_output_dim = dataset.dims().1;
-            if let Some(user_in) = topology_options.input_dim {
+            if inputs_are_ids {
+                // eli5: an id input's last axis is TIME, not the vocabulary — the
+                // tensor cannot say how many tokens exist, so the width must come
+                // from config (the same rule id targets already follow).
+                if topology_options.input_dim.is_none() {
+                    topology_errors.push(format!(
+                        "data_dir inputs are token ids ({:?}) — set set_topology_input_dim(vocab_size), because ids cannot say how many tokens there are",
+                        dataset.inputs.shape()
+                    ));
+                }
+            } else if let Some(user_in) = topology_options.input_dim {
                 if user_in != inferred_input_dim {
                     topology_errors.push(format!(
                         "config.topology.options.input_dim = {user_in} but data_dir has {inferred_input_dim} features — set to None to infer, or fix either side"
@@ -405,7 +416,11 @@ impl CoreEngine {
             // eli5: same last-axis rule, and ids targets fall back to the width
             // config just validated, so `engine.json` records the real vocab size.
             Some(d) => (
-                d.dims().0,
+                if d.inputs_are_ids() {
+                    topology_options.input_dim.unwrap_or(0)
+                } else {
+                    d.dims().0
+                },
                 if d.targets_are_ids() {
                     topology_options.output_dim.unwrap_or(0)
                 } else {

@@ -159,6 +159,29 @@ impl WindowSpec {
     }
 }
 
+/// Which shape a cached INPUT takes.
+///
+/// eli5: the same windows can be handed to the net two ways — as one-hot rows for
+/// a `Linear` Input node, or as plain token ids for an embedding table. Only the
+/// input changes; targets are ids either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InputForm {
+    /// `[n, T, V]`, one float per token in the vocabulary.
+    OneHot,
+    /// `[n, T]` `Int64` token ids — one number per position.
+    Ids,
+}
+
+impl InputForm {
+    /// The tag `meta.json` records, so a cache says which shape it holds.
+    pub fn tag(self) -> &'static str {
+        match self {
+            InputForm::OneHot => "one_hot",
+            InputForm::Ids => "ids",
+        }
+    }
+}
+
 /// Cut a token stream into one-hot `[n, T, V]` windows, targets shifted one
 /// token ahead.
 ///
@@ -166,6 +189,16 @@ impl WindowSpec {
 /// characters, each replaced by the one that follows it". The last token of the
 /// corpus has no follower, so the final window stops one short.
 pub fn windows(tokens: &[usize], vocab_size: usize, spec: WindowSpec) -> Result<Dataset> {
+    windows_with(tokens, vocab_size, spec, InputForm::OneHot)
+}
+
+/// [`windows`], with the input shape chosen by the caller.
+pub fn windows_with(
+    tokens: &[usize],
+    vocab_size: usize,
+    spec: WindowSpec,
+    form: InputForm,
+) -> Result<Dataset> {
     if spec.seq_len == 0 {
         return Err(DataError::Csv("window seq_len must be at least 1".into()).into());
     }
@@ -201,12 +234,20 @@ pub fn windows(tokens: &[usize], vocab_size: usize, spec: WindowSpec) -> Result<
         targets.extend_from_slice(&tokens[start + 1..start + spec.seq_len + 1]);
     }
 
-    // eli5: the INPUT stays one-hot `[n, T, V]` because today's Input node is a
-    // Linear that needs `V` floats. The TARGET is just the answer's id `[n, T]`
-    // — one number per position instead of V of them, which is the whole
-    // memory saving on the target side.
-    let shape = [n as i64, spec.seq_len as i64, vocab_size as i64];
-    let x = one_hot(&inputs, vocab_size, Device::CPU)?.reshape(&shape)?;
+    // eli5: a one-hot INPUT is `[n, T, V]` — one float per token in the vocabulary
+    // — for a `Linear` Input node. An ID input is `[n, T]` (Int64): the embedding
+    // table does the lookup, so the huge rectangular tensor never exists. The
+    // TARGET is ids either way: one number per position.
+    let x = match form {
+        InputForm::OneHot => {
+            let shape = [n as i64, spec.seq_len as i64, vocab_size as i64];
+            one_hot(&inputs, vocab_size, Device::CPU)?.reshape(&shape)?
+        }
+        InputForm::Ids => {
+            let ids: Vec<i64> = inputs.iter().map(|&t| t as i64).collect();
+            Tensor::from_i64(&ids, &[n as i64, spec.seq_len as i64], Device::CPU)?
+        }
+    };
     let ids: Vec<i64> = targets.iter().map(|&t| t as i64).collect();
     let y = Tensor::from_i64(&ids, &[n as i64, spec.seq_len as i64], Device::CPU)?;
     Dataset::from_tensors(x, y)
@@ -249,6 +290,15 @@ struct CacheMeta {
     /// What `targets.bin` holds: `"ids"` today, `"one_hot"` in older caches.
     /// eli5: a cache from before this change must be rebuilt, not misread.
     targets: String,
+    /// What `inputs.bin` holds: `"one_hot"` (the default, and every old cache) or
+    /// `"ids"` for an embedding front-end.
+    #[serde(default = "default_input_form")]
+    inputs: String,
+}
+
+/// Older caches predate the field and always held a one-hot input.
+fn default_input_form() -> String {
+    InputForm::OneHot.tag().to_string()
 }
 
 /// Written into every cache made by this version.
@@ -259,11 +309,23 @@ const TARGET_FORMAT: &str = "ids";
 /// eli5: same corpus and same knobs land in the same folder; change any one of
 /// them and the folder name changes, so stale data can never be read by mistake.
 pub fn cache_key(corpus: &str, spec: WindowSpec, stride: usize) -> String {
-    let mut bytes = Vec::with_capacity(corpus.len() + 24);
+    cache_key_for(corpus, spec, stride, InputForm::OneHot)
+}
+
+/// [`cache_key`], with the input shape as part of the identity.
+pub fn cache_key_for(
+    corpus: &str,
+    spec: WindowSpec,
+    stride: usize,
+    form: InputForm,
+) -> String {
+    let mut bytes = Vec::with_capacity(corpus.len() + 32);
     bytes.extend_from_slice(corpus.as_bytes());
     // eli5: the target format is part of the key, so switching one-hot → ids
-    // cannot silently load yesterday's folder.
+    // cannot silently load yesterday's folder. So is the INPUT format: the same
+    // corpus cut into one-hot rows and into ids must never share a folder.
     bytes.extend_from_slice(TARGET_FORMAT.as_bytes());
+    bytes.extend_from_slice(form.tag().as_bytes());
     for v in [spec.seq_len, spec.windows, stride] {
         bytes.extend_from_slice(&(v as u64).to_le_bytes());
     }
@@ -277,6 +339,16 @@ pub fn cache_key(corpus: &str, spec: WindowSpec, stride: usize) -> String {
 /// a `meta.json` that matches what we are asking for, load it; otherwise build
 /// it and leave it for next time.
 pub fn build_or_load(corpus: &Path, root: &Path, spec: WindowSpec) -> Result<SeqCache> {
+    build_or_load_with(corpus, root, spec, InputForm::OneHot)
+}
+
+/// [`build_or_load`], with the input shape chosen by the caller.
+pub fn build_or_load_with(
+    corpus: &Path,
+    root: &Path,
+    spec: WindowSpec,
+    form: InputForm,
+) -> Result<SeqCache> {
     let text = fs::read_to_string(corpus).map_err(|source| DataError::Io {
         path: corpus.display().to_string(),
         source,
@@ -284,7 +356,7 @@ pub fn build_or_load(corpus: &Path, root: &Path, spec: WindowSpec) -> Result<Seq
     let vocab = Vocab::from_text(&text);
     let tokens = vocab.encode(&text);
     let stride = spec.stride(tokens.len());
-    let key = cache_key(&text, spec, stride);
+    let key = cache_key_for(&text, spec, stride, form);
     let dir = root.join(&key);
 
     let wanted = CacheMeta {
@@ -297,6 +369,7 @@ pub fn build_or_load(corpus: &Path, root: &Path, spec: WindowSpec) -> Result<Seq
         // also catch a truncated file set.
         rows: 0,
         targets: TARGET_FORMAT.to_string(),
+        inputs: form.tag().to_string(),
     };
 
     if let Some(meta) = read_meta(&dir) {
@@ -319,7 +392,7 @@ pub fn build_or_load(corpus: &Path, root: &Path, spec: WindowSpec) -> Result<Seq
         }
     }
 
-    let dataset = windows(&tokens, vocab.len(), spec)?;
+    let dataset = windows_with(&tokens, vocab.len(), spec, form)?;
     fs::create_dir_all(&dir).map_err(|source| DataError::Io {
         path: dir.display().to_string(),
         source,
@@ -394,15 +467,24 @@ pub fn generate_text(
             padded.extend_from_slice(&ids);
             padded
         };
-        // One-hot `[1, T, V]` — the shape the Input node's dense map expects.
-        let mut flat = vec![0.0f32; seq_len * classes];
-        for (t, &id) in window.iter().enumerate() {
-            flat[t * classes + id] = 1.0;
-        }
-        let x = Variable::new(
-            Tensor::from_f32(&flat, &[1, seq_len as i64, classes as i64], device)?,
-            false,
-        );
+        // The Input node decides the shape: an embedding table wants ids
+        // `[1, T]`, a plain Linear wants the one-hot `[1, T, V]`.
+        let x = if net.input_is_embedding() {
+            let ids: Vec<i64> = window.iter().map(|&i| i as i64).collect();
+            Variable::new(
+                Tensor::from_i64(&ids, &[1, seq_len as i64], device)?,
+                false,
+            )
+        } else {
+            let mut flat = vec![0.0f32; seq_len * classes];
+            for (t, &id) in window.iter().enumerate() {
+                flat[t * classes + id] = 1.0;
+            }
+            Variable::new(
+                Tensor::from_f32(&flat, &[1, seq_len as i64, classes as i64], device)?,
+                false,
+            )
+        };
         let y = net.forward(&x)?;
         let logits = y.data().to_f32_vec()?;
         // The LAST time step is the prediction for the character AFTER the window.
@@ -515,6 +597,54 @@ mod tests {
         assert_eq!(vocab.decode(&targets), "bcd");
     }
 
+    /// The ids form is the SAME windows with no one-hot at all: `[n, T]` Int64, so
+    /// an embedding table reads it directly.
+    #[test]
+    fn id_windows_are_flat_ids_not_one_hot() {
+        let tokens = vec![1, 2, 3, 4, 5, 6, 7];
+        let ds = windows_with(
+            &tokens,
+            8,
+            WindowSpec {
+                seq_len: 3,
+                windows: 2,
+            },
+            InputForm::Ids,
+        )
+        .unwrap();
+        assert!(ds.inputs_are_ids());
+        assert_eq!(ds.inputs.shape(), &[2, 3], "[windows, time] — no vocab axis");
+        assert_eq!(ds.inputs.to_i64_vec().unwrap(), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(ds.targets.shape(), &[2, 3]);
+    }
+
+    /// Two input forms never share a cache folder, and reloading the ids form keeps
+    /// its dtype and shape (a round-trip through f32 would destroy both).
+    #[test]
+    fn the_id_cache_roundtrips_and_never_mixes_with_one_hot() {
+        let root = temp_dir();
+        let corpus = root.join("corpus.txt");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&corpus, "abcabcabcabcabcabcabc").unwrap();
+        let spec = WindowSpec {
+            seq_len: 3,
+            windows: 4,
+        };
+        let ids = build_or_load_with(&corpus, &root, spec, InputForm::Ids).unwrap();
+        assert!(ids.rebuilt);
+        assert_eq!(ids.dataset.inputs.shape(), &[4, 3]);
+        assert!(ids.dataset.inputs_are_ids());
+
+        let again = build_or_load_with(&corpus, &root, spec, InputForm::Ids).unwrap();
+        assert!(!again.rebuilt, "the ids cache is reusable");
+        assert!(again.dataset.inputs_are_ids());
+
+        let one_hot = build_or_load(&corpus, &root, spec).unwrap();
+        assert_ne!(one_hot.dir, ids.dir, "the two forms need separate folders");
+        assert_eq!(one_hot.dataset.inputs.shape(), &[4, 3, 4]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// A corpus that cannot fill a window is a loud error, not an empty dataset.
     #[test]
     fn too_short_a_corpus_is_an_error() {
@@ -576,6 +706,7 @@ mod tests {
                 vocab_size: first.vocab.len(),
                 rows: first.dataset.len(),
                 targets: TARGET_FORMAT.to_string(),
+                inputs: InputForm::OneHot.tag().to_string(),
             })
             .unwrap(),
         )

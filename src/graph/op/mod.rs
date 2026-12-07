@@ -13,12 +13,14 @@
 //! golden hashes in `graph::golden` must come out byte-identical.
 
 pub mod attn;
+pub mod embedding;
 
 use flodl::nn::{Linear, Parameter};
 use flodl::tensor::Result;
 use flodl::{DType, Device, Module, Tensor, Variable};
 
 use attn::AttnBody;
+use embedding::EmbeddingBody;
 
 /// What sits inside one node.
 ///
@@ -32,6 +34,8 @@ pub enum NodeBody {
     Linear(Linear),
     /// Multi-head self-attention with rope, `d -> d`, causal.
     Attn(AttnBody),
+    /// A lookup table: `Int64` token ids in, one table row per id out. Input-node only.
+    Embedding(EmbeddingBody),
 }
 
 impl NodeBody {
@@ -45,12 +49,26 @@ impl NodeBody {
         NodeBody::Attn(body)
     }
 
+    /// Wrap a built embedding table.
+    pub fn from_embedding(body: EmbeddingBody) -> Self {
+        NodeBody::Embedding(body)
+    }
+
+    /// The embedding inside, when this body is one.
+    pub fn as_embedding(&self) -> Option<&EmbeddingBody> {
+        match self {
+            NodeBody::Embedding(body) => Some(body),
+            _ => None,
+        }
+    }
+
     /// The body's one computation. Acts on the LAST axis, so a rank-3 token
     /// batch `[batch, time, width]` passes through unchanged in rank.
     pub fn forward(&self, x: &Variable) -> Result<Variable> {
         match self {
             NodeBody::Linear(layer) => layer.forward(x),
             NodeBody::Attn(body) => body.forward(x),
+            NodeBody::Embedding(body) => body.forward(x),
         }
     }
 
@@ -59,6 +77,7 @@ impl NodeBody {
         match self {
             NodeBody::Linear(layer) => layer.parameters(),
             NodeBody::Attn(body) => body.parameters(),
+            NodeBody::Embedding(body) => body.parameters(),
         }
     }
 
@@ -67,6 +86,7 @@ impl NodeBody {
         match self {
             NodeBody::Linear(layer) => layer.weight.variable.data().dtype(),
             NodeBody::Attn(body) => body.dtype(),
+            NodeBody::Embedding(body) => body.dtype(),
         }
     }
 
@@ -75,6 +95,7 @@ impl NodeBody {
         match self {
             NodeBody::Linear(layer) => layer.weight.variable.data().device(),
             NodeBody::Attn(body) => body.device(),
+            NodeBody::Embedding(body) => body.device(),
         }
     }
 
@@ -90,6 +111,7 @@ impl NodeBody {
                 Ok(())
             }
             NodeBody::Attn(body) => body.export_into(out, count),
+            NodeBody::Embedding(body) => body.export_into(out, count),
         }
     }
 
@@ -99,8 +121,11 @@ impl NodeBody {
     /// eli5: the values adopt the DESTINATION parameter's shape and dtype, so an
     /// f32 blob from an older run can seed a bf16 net without silent widening.
     pub fn import_from(&mut self, blob: &[f32], cursor: &mut usize, seen: &mut usize) -> Result<()> {
-        if let NodeBody::Attn(body) = self {
-            return body.import_from(blob, cursor, seen);
+        match self {
+            NodeBody::Attn(body) => return body.import_from(blob, cursor, seen),
+            // eli5: a table imports through the same one-tensor path as a Linear's
+            // weights, so the generic walk below is exactly right for it.
+            NodeBody::Embedding(_) | NodeBody::Linear(_) => {}
         }
         for var in self.variables() {
             let data = var.data();
@@ -132,10 +157,11 @@ impl NodeBody {
                 }
             }
             (NodeBody::Attn(dst), NodeBody::Attn(src)) => dst.copy_from(src),
+            (NodeBody::Embedding(dst), NodeBody::Embedding(src)) => dst.copy_from(src),
             // eli5: copying a Linear's weights into an attention body (or back)
             // is not a merge, it is a different model — refuse it by name.
             _ => Err(flodl::tensor::TensorError::new(
-                "copy_from: body kinds differ (linear vs attn)",
+                "copy_from: body kinds differ (linear / attn / embedding)",
             )),
         }
     }
@@ -148,7 +174,7 @@ impl NodeBody {
     pub fn as_linear(&self) -> Option<&Linear> {
         match self {
             NodeBody::Linear(layer) => Some(layer),
-            NodeBody::Attn(_) => None,
+            NodeBody::Attn(_) | NodeBody::Embedding(_) => None,
         }
     }
 
@@ -156,7 +182,7 @@ impl NodeBody {
     pub fn as_linear_mut(&mut self) -> Option<&mut Linear> {
         match self {
             NodeBody::Linear(layer) => Some(layer),
-            NodeBody::Attn(_) => None,
+            NodeBody::Attn(_) | NodeBody::Embedding(_) => None,
         }
     }
 
@@ -171,8 +197,10 @@ impl NodeBody {
                 out
             }
             // eli5: an attention body's tensors come in a different order and
-            // count, so it walks its own list in export/import above.
+            // count, so it walks its own list in export/import above. A table
+            // holds exactly one tensor, so the Linear walk fits it.
             NodeBody::Attn(_) => Vec::new(),
+            NodeBody::Embedding(body) => vec![&body.table.variable],
         }
     }
 }

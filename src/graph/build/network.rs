@@ -114,6 +114,25 @@ pub struct Network {
 
 impl Network {
 
+    /// True when the Input node is a lookup table, i.e. the net reads token IDS.
+    ///
+    /// eli5: every caller that feeds the net has to know whether the input is a
+    /// `[batch, time, vocab]` one-hot or a `[batch, time]` id batch — this is the
+    /// one place that answers it.
+    pub fn input_is_embedding(&self) -> bool {
+        self.layers
+            .first()
+            .map(|body| body.as_embedding().is_some())
+            .unwrap_or(false)
+    }
+
+    /// The vocabulary the Input node's table has, when it is one.
+    pub fn input_vocab(&self) -> Option<usize> {
+        self.layers
+            .first()
+            .and_then(|body| body.as_embedding().map(|e| e.vocab))
+    }
+
     /// The dtype this net's parameters are actually stored at, read off the first
     /// piece (a net is built all-or-nothing, so one probe answers for all).
     pub fn dtype(&self) -> DType {
@@ -485,6 +504,43 @@ mod tests {
         assert_eq!(a.export_weights().unwrap(), b.export_weights().unwrap());
         let c = Network::build(&tiny_graph(8, None), Device::CPU).unwrap();
         assert_ne!(a.export_weights().unwrap(), c.export_weights().unwrap());
+    }
+
+    /// Reference blueprint with an EMBEDDING front-end: `V=96` ids in, a table row of
+    /// width 8, then an `8 → 96` readout — the language model's `V → d → V` shape.
+    fn embedding_graph(seed: usize) -> Topology {
+        let mut graph = Topology::new(0, None);
+        graph.options.input_dim = Some(96);
+        graph.options.output_dim = Some(96);
+        graph.options.embedding_dim = Some(8);
+        graph.nodes.push(Node::new_input(0, 1));
+        let mut out = Node::new_output(1, 1, 1);
+        out.hidden_dim = Some(96);
+        graph.nodes.push(out);
+        graph.options.topology_seed = seed;
+        graph.options.weight_seed = Some(seed);
+        graph.refresh_labels();
+        graph.finalize();
+        graph
+    }
+
+    /// The Input node reads IDS and writes table rows; the estimate counts the table
+    /// once (no bias) and the forward keeps the time axis.
+    #[test]
+    fn an_embedding_input_reads_ids_and_its_table_is_the_estimate() {
+        let g = embedding_graph(7);
+        assert_eq!(g.node_dims()[0], (96, 8), "V ids in, one row of 8 out");
+        let net = Network::build(&g, Device::CPU).unwrap();
+        assert!(net.input_is_embedding());
+        assert_eq!(net.input_vocab(), Some(96));
+        // eli5: table `V·d` (no bias) + readout `d·V + V`.
+        assert_eq!(g.param_estimate(), 96 * 8 + 8 * 96 + 96);
+        let ids = Tensor::from_i64(&[0, 5, 95, 3], &[2, 2], Device::CPU).unwrap();
+        let y = net.forward(&Variable::new(ids, false)).unwrap();
+        assert_eq!(y.data().shape(), &[2, 2, 96]);
+        // Export writes the table and the readout's weight+bias: three tensors.
+        let blob = net.export_weights().unwrap();
+        assert_eq!(blob[0] as usize, 3, "table + readout weight + readout bias");
     }
 
     /// Transplant is how a crossover child inherits: paired nodes take the donor's

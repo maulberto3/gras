@@ -324,6 +324,7 @@ mod tests {
             feature_split: None,
             weight_seed: None,
             seq_len: None,
+            embedding_dim: None,
         };
         let mut topo = Topology::new(7, Some(opts));
         topo.nodes.push(crate::graph::node::Node::new_input(0, 2));

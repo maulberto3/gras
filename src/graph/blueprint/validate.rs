@@ -38,6 +38,32 @@ impl Topology {
                     "node n{i} has hidden_dim 0"
                 )));
             }
+            // The embedding front-end reads token IDS, so only the node that owns
+            // the raw input may carry it — a hidden node has no ids to look up.
+            if let Some(dim) = node.body.embedding_dim() {
+                if node.kind != NodeKind::Input {
+                    return Err(TopologyError::InvalidOptions(format!(
+                        "node n{i} carries an embedding body but is not an Input node"
+                    )));
+                }
+                if dim == 0 {
+                    return Err(TopologyError::InvalidOptions(format!(
+                        "node n{i} has embedding dim 0"
+                    )));
+                }
+                // eli5: a feature mask picks columns of the one-hot row; with ids
+                // there is no row to mask, so the two genes cannot both be on.
+                if node.feature_masks.is_some() {
+                    return Err(TopologyError::InvalidOptions(format!(
+                        "node n{i} is an embedding but carries feature masks (masks need one-hot input)"
+                    )));
+                }
+                if self.options.input_dim.is_none() {
+                    return Err(TopologyError::InvalidOptions(format!(
+                        "node n{i} is an embedding: set input_dim to the vocabulary size"
+                    )));
+                }
+            }
             // Per-port activations: length must match the port count. Input ports may be
             // non-Identity too — an Input port is `Linear(masked x)` followed by its own
             // activation, exactly like a hidden port, and that allele is genome.

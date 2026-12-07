@@ -78,6 +78,12 @@ impl Topology {
 
     /// Assign per-output-port feature masks to the Input node from `policy` — the feature split.
     pub fn assign_feature_masks(&mut self, policy: FeatureSplitPolicy) {
+        // eli5: a mask picks COLUMNS of the one-hot row, but an embedding table reads
+        // a token id — there is no row to mask. The two genes cannot coexist, so an
+        // embedding run draws no split at all (validate would refuse the pair).
+        if self.options.embedding_dim.is_some() {
+            return;
+        }
         let input_dim = self.options.input_dim.unwrap_or(1);
         let Some(input) = self.nodes.iter().position(|n| n.kind == NodeKind::Input) else {
             return;

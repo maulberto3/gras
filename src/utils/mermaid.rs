@@ -72,15 +72,25 @@ pub fn topology_mermaid(graph: &Topology) -> String {
                 let raw = graph.options.input_dim.unwrap_or(1);
                 let ports = node.num_outputs.max(1);
                 let projected = node_dims.get(node.id).map(|&(_, out)| out).unwrap_or(raw);
-                match feature_split_cell(graph) {
-                    Some(split) => format!(
-                        "n{}[\"in {}<br/>{}p → {}<br/>{}\"]",
-                        node.id, raw, ports, projected, split
-                    ),
-                    None => format!(
-                        "n{}[\"in {}<br/>{}p → {}\"]",
-                        node.id, raw, ports, projected
-                    ),
+                // EMBEDDING front-end: a cylinder (a table is storage, not a box of
+                // arithmetic) and a label that says the input is IDS, so a reader
+                // can tell at a glance it is not the one-hot rectangle.
+                if let Some(dim) = crate::utils::graph_utils::embedding_dim(node) {
+                    format!(
+                        "n{0}[(\"in ids V={1}<br/>emb → {2}<br/>{3}p\")]",
+                        node.id, raw, dim, ports
+                    )
+                } else {
+                    match feature_split_cell(graph) {
+                        Some(split) => format!(
+                            "n{}[\"in {}<br/>{}p → {}<br/>{}\"]",
+                            node.id, raw, ports, projected, split
+                        ),
+                        None => format!(
+                            "n{}[\"in {}<br/>{}p → {}\"]",
+                            node.id, raw, ports, projected
+                        ),
+                    }
                 }
             }
             NodeKind::Hidden => {

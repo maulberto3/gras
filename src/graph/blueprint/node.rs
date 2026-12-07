@@ -293,6 +293,12 @@ pub enum NodeBodyGene {
     Linear,
     /// Multi-head self-attention + rope, `d -> d` (so the width must not change).
     Attn { heads: usize },
+    /// A lookup table over the raw input ids: `[vocab, dim]`, Input node only.
+    ///
+    /// eli5: the same numbers the old one-hot `Linear(vocab → dim)` produced, but
+    /// read as a row pick instead of a full matrix multiply — the only body whose
+    /// input is a set of indices.
+    Embedding { dim: usize },
 }
 
 impl Default for NodeBodyGene {
@@ -313,9 +319,22 @@ impl NodeBodyGene {
     /// The head count to split the width into, for an attention body.
     pub fn heads(&self) -> Option<usize> {
         match self {
-            Self::Linear => None,
+            Self::Linear | Self::Embedding { .. } => None,
             Self::Attn { heads } => Some(*heads),
         }
+    }
+
+    /// The output width of an embedding table, for that body alone.
+    pub fn embedding_dim(&self) -> Option<usize> {
+        match self {
+            Self::Embedding { dim } => Some(*dim),
+            _ => None,
+        }
+    }
+
+    /// True for the embedding front-end.
+    pub fn is_embedding(&self) -> bool {
+        matches!(self, Self::Embedding { .. })
     }
 
     /// Force this gene onto a shape `width` can actually build, or fall back to `Linear`.
@@ -328,6 +347,12 @@ impl NodeBodyGene {
     /// Repair ladder: the asked-for count → half of it → … → 1 → `Linear` (an odd
     /// width has no slice rope can rotate, so it stays linear).
     pub fn repaired_for_width(&self, width: usize) -> Self {
+        // A table's width is its own `dim`, never derived from a hidden width,
+        // so there is nothing to repair — and it must not be flattened to Linear
+        // by a helper that only knows how to fix attention.
+        if self.is_embedding() {
+            return *self;
+        }
         let Self::Attn { heads } = *self else {
             return Self::Linear;
         };
@@ -834,6 +859,7 @@ mod tests {
                 feature_split: None,
                 weight_seed: None,
                 seq_len: None,
+                embedding_dim: None,
             };
             let mut graph = Topology::new(0, Some(opts));
             graph.create_random_hidden_node();

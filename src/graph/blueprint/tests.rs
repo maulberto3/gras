@@ -52,6 +52,7 @@ use crate::utils::error::TopologyError;
             feature_split: None,
             weight_seed: None,
             seq_len: None,
+            embedding_dim: None,
         };
         let graph = Topology::new(1, Some(opts));
         assert_eq!(graph.nodes.len(), 0);

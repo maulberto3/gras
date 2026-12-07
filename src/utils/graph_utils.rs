@@ -29,9 +29,17 @@ pub(crate) fn looping_nodes(graph: &Topology) -> Vec<(usize, usize)> {
 /// which nodes run attention.
 pub(crate) fn attn_heads(node: &Node) -> Option<usize> {
     match node.body {
-        NodeBodyGene::Linear => None,
+        NodeBodyGene::Linear | NodeBodyGene::Embedding { .. } => None,
         NodeBodyGene::Attn { heads } => Some(heads),
     }
+}
+
+/// The table width of an embedding body, or `None` for every other body.
+///
+/// eli5: the third body channel. A diagram asks this to draw a table box and
+/// print `emb→d` instead of `lin`, so the three kinds can never be confused.
+pub(crate) fn embedding_dim(node: &Node) -> Option<usize> {
+    node.body.embedding_dim()
 }
 
 /// The body gene as the one word a diagram label prints: `lin`, or `attn×4`.
@@ -39,6 +47,9 @@ pub(crate) fn attn_heads(node: &Node) -> Option<usize> {
 /// eli5: `lin` is the plain `x·Wᵀ + b` layer every net used before the gene
 /// existed, so a linear-only diagram reads exactly as it always did.
 pub(crate) fn body_label(node: &Node) -> String {
+    if let Some(dim) = embedding_dim(node) {
+        return format!("emb→{dim}");
+    }
     match attn_heads(node) {
         None => "lin".to_string(),
         Some(heads) => format!("attn×{heads}"),

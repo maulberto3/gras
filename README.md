@@ -260,6 +260,11 @@ source env_setup.sh cuda    # CUDA: skips directories without libtorch_cuda.so
   own README: [`python/README.md`](python/README.md).
 - Examples: `examples/mnist.rs` (tabular) and `examples/cartpole.rs` (RL) — each
   is self-contained, with `--help` describing its flags.
+- Language models: `examples/transformer.rs` races next-character predictors over
+  a text corpus. `--body-pool attn` lets the search draw an attention node, and
+  `--emb <dim>` turns the Input node into a `[vocab, dim]` lookup table that reads
+  token **ids** instead of one-hot rows — the same maths as the dense input, with
+  no `[batch, time, vocab]` tensor, so a larger vocabulary stays buildable.
 - API docs: **https://docs.rs/gras** · repository:
   **https://github.com/maulberto3/gras**
 

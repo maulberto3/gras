@@ -220,6 +220,16 @@ impl RaceConfigBuilder {
         self.cfg.topology.options.recur = on;
         self
     }
+
+    /// EMBEDDING front-end: the Input node becomes a `[input_dim, dim]` lookup table
+    /// that reads token IDS, so `input_dim` is the vocabulary size.
+    ///
+    /// Leave it unset for the historical one-hot `Linear(V → hidden)` input; a
+    /// dataset must then hold ids (`[n, time]` Int64), not one-hot rows.
+    pub fn set_topology_embedding_dim(mut self, dim: usize) -> Self {
+        self.cfg.topology.options.embedding_dim = Some(dim);
+        self
+    }
 }
 
 #[cfg(test)]
@@ -241,5 +251,13 @@ mod tests {
         assert!(!cfg.topology.options.recur);
         assert_eq!(cfg.topology.body_pool, vec!["linear", "attn"]);
         assert_eq!(cfg.topology.heads_pool, vec![2, 4]);
+    }
+
+    /// The embedding knob travels on the topology options, so a founder and a
+    /// replay read it from the same place.
+    #[test]
+    fn the_embedding_knob_has_a_fluent_path() {
+        let cfg = RaceConfig::builder().set_topology_embedding_dim(32).build();
+        assert_eq!(cfg.topology.options.embedding_dim, Some(32));
     }
 }

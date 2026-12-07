@@ -20,8 +20,15 @@ impl Topology {
 
     // ── shared helpers ──────────────────────────────────────────────────
 
-    /// Output dim of a node: its `hidden_dim` override, or the graph default.
+    /// Output dim of a node: an embedding table's own `dim`, else its `hidden_dim`
+    /// override, else the graph default.
+    ///
+    /// eli5: a lookup table writes one row per id, so its width is the row width the
+    /// gene asked for — not the graph's hidden width and not the vocabulary size.
     pub(crate) fn out_dim_of(&self, node: &Node) -> usize {
+        if let Some(dim) = node.body.embedding_dim() {
+            return dim;
+        }
         node.hidden_dim.unwrap_or(8)
     }
 
@@ -88,6 +95,8 @@ impl Topology {
         for (node, &(in_dim, out_dim)) in self.nodes.iter().zip(&dims) {
             total += match node.body {
                 NodeBodyGene::Linear => in_dim * out_dim + out_dim,
+                // A table is `vocab × dim` values with no bias — one row per token.
+                NodeBodyGene::Embedding { dim } => in_dim * dim,
                 // The four `d -> d` projections, plus the `in -> d` adapter the body
                 // carries when the node's wires arrive at another width.
                 NodeBodyGene::Attn { .. } => {
