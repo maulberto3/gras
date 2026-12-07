@@ -205,7 +205,7 @@ pub fn windows_with(
     if spec.windows == 0 {
         return Err(DataError::Csv("window count must be at least 1".into()).into());
     }
-    if vocab_size <= UNK_ID {
+    if vocab_size == UNK_ID {
         return Err(DataError::Csv("vocabulary is empty (no ids to predict)".into()).into());
     }
     // eli5: every window needs its own T tokens PLUS the one token the last
