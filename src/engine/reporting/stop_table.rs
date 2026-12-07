@@ -275,7 +275,11 @@ pub(crate) fn mean_of(values: &[Option<f32>]) -> Option<f32> {
 }
 
 /// `Δcrown` for one row: the mean multiset-Jaccard distance to the reported champions.
-pub(crate) fn delta_crown(shape: Option<&NetShape>, plan: &StopPlan, self_idx: Option<usize>) -> Option<f32> {
+pub(crate) fn delta_crown(
+    shape: Option<&NetShape>,
+    plan: &StopPlan,
+    self_idx: Option<usize>,
+) -> Option<f32> {
     let shape = shape?;
     match self_idx {
         Some(i) => mean_delta_to(
@@ -969,7 +973,9 @@ mod tests {
     }
 
     /// The crown slot of each hash, in rank order — the same map `stop_plan` builds.
-    pub(crate) fn crown_idx_of(hashes: &[&str]) -> std::collections::HashMap<String, Option<usize>> {
+    pub(crate) fn crown_idx_of(
+        hashes: &[&str],
+    ) -> std::collections::HashMap<String, Option<usize>> {
         hashes
             .iter()
             .enumerate()

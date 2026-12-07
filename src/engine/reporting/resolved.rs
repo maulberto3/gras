@@ -8,9 +8,7 @@
 ///
 /// Three surprises are invisible in the raw names, and each gets a row: `mha` is `attn`,
 /// an empty heads pool is `[2, 4]`, and `attn` without a time axis cannot be drawn at all.
-pub(crate) fn resolved_rows(
-    config: &crate::engine::config::RaceConfig,
-) -> Vec<(String, String)> {
+pub(crate) fn resolved_rows(config: &crate::engine::config::RaceConfig) -> Vec<(String, String)> {
     let bodies = config.resolved_body_pool().unwrap_or_else(|_| vec![false]);
     let has_attn = bodies.contains(&true);
     // Canonical names, so `dense` / `mha` / duplicates in the pool read as the two

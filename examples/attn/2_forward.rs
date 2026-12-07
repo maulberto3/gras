@@ -72,7 +72,10 @@ fn main() -> gras::flodl::tensor::Result<()> {
 
     assert_eq!(masked.shape(), vec![B, T, D]);
     assert_eq!(open.shape(), vec![B, T, D]);
-    println!("  {D} numbers in, {D} numbers out: {:?}                  ok", masked.shape());
+    println!(
+        "  {D} numbers in, {D} numbers out: {:?}                  ok",
+        masked.shape()
+    );
 
     // The mask has to actually bite: same weights, same input, different answer.
     let masked_sum = masked.data().sum()?.item()?;

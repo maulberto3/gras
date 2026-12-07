@@ -3,9 +3,7 @@
 
 //! Materialization of a gras graph — the flodl [`Module`].
 
-
 use tracing::debug;
-
 
 use crate::graph::topology::{Port, Topology};
 use crate::utils::graph_utils::build_node_sources;
@@ -15,7 +13,6 @@ use crate::utils::graph_utils::build_node_sources;
 use super::network::{Network, NetworkOptions};
 
 impl Network {
-
     /// Step 1: Seed RNG, compute wiring table + per-node dims.
     pub(crate) fn prepare_build(graph: &Topology, opts: &NetworkOptions) -> BuildPlan {
         let node_inputs: Vec<usize> = graph.nodes.iter().map(|n| n.num_inputs).collect();

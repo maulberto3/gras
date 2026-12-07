@@ -56,10 +56,7 @@ fn rotate_at(
 ) -> gras::flodl::tensor::Result<Vec<f32>> {
     let hd = v.len() as i64; // head width, read from the vector, never assumed
     let flat: Vec<f32> = (0..t).flat_map(|_| v.iter().copied()).collect();
-    let x = Variable::new(
-        Tensor::from_f32(&flat, &[1, 1, t, hd], Device::CPU)?,
-        false,
-    );
+    let x = Variable::new(Tensor::from_f32(&flat, &[1, 1, t, hd], Device::CPU)?, false);
     let all = rope.apply_one(&x)?.data().to_f32_vec()?;
     let start = (pos * hd) as usize;
     Ok(all[start..start + hd as usize].to_vec())

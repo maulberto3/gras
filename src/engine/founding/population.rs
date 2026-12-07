@@ -52,8 +52,11 @@ fn draw_topology(config: &RaceConfig, run_seed: u64, ordinal: usize) -> Topology
             node.standardize = Some(standardize[rng.usize(0..standardize.len())]);
             // BODY gene: what this node DOES to its inputs. Drawn after the width
             // because attention has to split the width it will actually run at.
-            node.body =
-                crate::engine::founding::pool::draw_body_gene(config, node.hidden_dim.unwrap_or(0), &mut rng);
+            node.body = crate::engine::founding::pool::draw_body_gene(
+                config,
+                node.hidden_dim.unwrap_or(0),
+                &mut rng,
+            );
         }
     }
     graph.refresh_labels();

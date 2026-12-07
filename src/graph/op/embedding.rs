@@ -111,7 +111,8 @@ impl EmbeddingBody {
         if data.dtype() != DType::Int64 {
             return Err(flodl::tensor::TensorError::new(&format!(
                 "embedding body expects Int64 token ids, got {:?} shape {:?}",
-                data.dtype(), data.shape()
+                data.dtype(),
+                data.shape()
             )));
         }
         flodl::autograd::embedding(&self.table.variable, &data, -1)

@@ -3,18 +3,14 @@
 
 //! Materialization of a gras graph — the flodl [`Module`].
 
-
 use flodl::nn::{Linear, Parameter};
 use flodl::{DType, Device, Tensor, Variable};
-
-
 
 // ── NetworkOptions — execution knobs ──────────────────────────────────────
 
 use super::network::Network;
 
 impl Network {
-
     /// Build a `Linear` from an INVENTORY piece — `in*out` weight values followed
     pub(crate) fn linear_from_piece(
         vals: &[f64],

@@ -3,7 +3,6 @@
 use fastrand::Rng;
 use serde::{Deserialize, Serialize};
 
-
 use crate::graph::node::Node;
 
 pub use crate::graph::node::CombineOp;
@@ -425,7 +424,6 @@ impl Topology {
     }
 }
 
-
 /// Test-only proptest strategies, shared across the crate's test modules
 /// (topology's own tests and the serialization tests in [`crate::spec`]).
 /// Default step between sampled hidden widths.
@@ -471,7 +469,6 @@ pub(crate) fn parse_feature_split_pool_entry(raw: &str) -> Option<Option<Feature
         _ => None,
     }
 }
-
 
 #[cfg(test)]
 #[path = "test_strategies.rs"]

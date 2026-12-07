@@ -540,10 +540,11 @@ impl CoreEngine {
                 .and_then(|m| m.eval_loss)
                 .is_some()
         });
-        let loss_label = self
-            .trainer
-            .describe()
-            .and_then(|blob| blob.get("loss").and_then(|v| v.as_str()).map(str::to_string));
+        let loss_label = self.trainer.describe().and_then(|blob| {
+            blob.get("loss")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
         let plan = self.stop_plan(&top, exam_report.is_some(), has_loss);
         // The lottery field the LAST clock drew from (`dealt_clock` = the clock the nets actually
         // stepped

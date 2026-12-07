@@ -8,7 +8,6 @@ use crate::utils::graph_utils::{
 };
 
 impl Topology {
-
     /// Human-readable connection labels, e.g. `("n0_o0", "n1_i0")` — a string view
     /// `self.connections`, handy for debugging/DSL rendering.
     pub fn connection_labels(&self) -> Vec<(String, String)> {

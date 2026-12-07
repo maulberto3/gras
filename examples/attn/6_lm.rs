@@ -236,7 +236,10 @@ fn main() -> gras::flodl::tensor::Result<()> {
     // The vocabulary bound, checked before libtorch ever sees it.
     assert!(targets.iter().all(|&t| (0..VOCAB).contains(&t)));
     let ids = Tensor::from_i64(&ids, &[BATCH, T], Device::CPU)?;
-    let targets = Variable::new(Tensor::from_i64(&targets, &[BATCH * T], Device::CPU)?, false);
+    let targets = Variable::new(
+        Tensor::from_i64(&targets, &[BATCH * T], Device::CPU)?,
+        false,
+    );
 
     // NOTE (efficiency): `embed` is [VOCAB, d] and `head` is [d, VOCAB] — mirror
     // shapes, and independent weights here. Making `head` reuse `embed`'s matrix
@@ -256,14 +259,20 @@ fn main() -> gras::flodl::tensor::Result<()> {
     // `ln(V)` in nats: what guessing uniformly across the vocabulary costs.
     let uniform = (VOCAB as f64).ln();
     println!("attn_6_lm: d={D} heads={HEADS} layers={LAYERS} T={T} vocab={VOCAB}");
-    println!("  params {total}, uniform-guess loss ln({VOCAB}) = {uniform:.4} (perplexity {VOCAB})\n");
+    println!(
+        "  params {total}, uniform-guess loss ln({VOCAB}) = {uniform:.4} (perplexity {VOCAB})\n"
+    );
 
     let mut optimizer = Adam::new(&params, LR);
     let mut first = 0.0f32;
 
     for step in 0..STEPS {
         let logits = model.forward(&Variable::new(ids.clone(), false))?;
-        assert_eq!(logits.shape(), vec![BATCH, T, VOCAB], "head width is not the vocab");
+        assert_eq!(
+            logits.shape(),
+            vec![BATCH, T, VOCAB],
+            "head width is not the vocab"
+        );
         // One row per (sequence, position); each row is a distribution over VOCAB.
         //
         //   logits [8, 16, 6]  --reshape-->  [128, 6]
@@ -287,11 +296,20 @@ fn main() -> gras::flodl::tensor::Result<()> {
 
         if step == 0 {
             first = value;
-            println!("  logits [{BATCH}, {T}, {VOCAB}] -> [{}, {VOCAB}]  vs targets [{BATCH} * {T}]   ok", BATCH * T);
-            println!("  step {step:4}  loss {value:.4}  perplexity {:6.2}", value.exp());
+            println!(
+                "  logits [{BATCH}, {T}, {VOCAB}] -> [{}, {VOCAB}]  vs targets [{BATCH} * {T}]   ok",
+                BATCH * T
+            );
+            println!(
+                "  step {step:4}  loss {value:.4}  perplexity {:6.2}",
+                value.exp()
+            );
         } else if (step + 1) % 50 == 0 || step == STEPS - 1 {
             let ppl = value.exp();
-            println!("  step {:4}  loss {value:.4}  perplexity {ppl:6.2}", step + 1);
+            println!(
+                "  step {:4}  loss {value:.4}  perplexity {ppl:6.2}",
+                step + 1
+            );
         }
     }
 
@@ -310,6 +328,8 @@ fn main() -> gras::flodl::tensor::Result<()> {
         "training did not beat the uniform guess"
     );
 
-    println!("attn_6_lm: tokens in, logits over {VOCAB} out, loss below the uniform guess — the ladder is done.");
+    println!(
+        "attn_6_lm: tokens in, logits over {VOCAB} out, loss below the uniform guess — the ladder is done."
+    );
     Ok(())
 }

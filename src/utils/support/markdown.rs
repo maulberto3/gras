@@ -1,11 +1,11 @@
 //! Markdown rendering for topologies — includes nodes table, edge list,
 //! ASCII wiring diagram, and Mermaid flowchart.
 
-use crate::utils::ascii::{AsciiNode, edge_list, render_wire_diagram};
-use crate::utils::mermaid::{split_policy_name, topology_mermaid};
 use crate::graph::network::Network;
 use crate::graph::node::NodeKind;
 use crate::graph::topology::{FeatureSplitPolicy, Topology};
+use crate::utils::ascii::{AsciiNode, edge_list, render_wire_diagram};
+use crate::utils::mermaid::{split_policy_name, topology_mermaid};
 
 /// Markdown for a [`Topology`]: header, nodes table, edge list, wiring diagram
 /// and Mermaid. Stamp-free by design — scores live in the CSV, not here.
@@ -227,8 +227,12 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
         }
     } else {
         // Topology-only table: no linear dims or sources
-        out.push_str("| ID | Kind | In | Out | Recur | Activation | Combine | Std | Dims | Body |\n");
-        out.push_str("|----|------|----|-----|-------|------------|---------|-----|------|------|\n");
+        out.push_str(
+            "| ID | Kind | In | Out | Recur | Activation | Combine | Std | Dims | Body |\n",
+        );
+        out.push_str(
+            "|----|------|----|-----|-------|------------|---------|-----|------|------|\n",
+        );
         let looping: Vec<usize> = crate::utils::graph_utils::looping_nodes(graph)
             .into_iter()
             .map(|(i, _)| i)
@@ -1103,7 +1107,7 @@ mod tests {
             "one row per body:\n{md}"
         );
         assert!(
-            md.contains("n1 A " ) && md.contains("attn×2"),
+            md.contains("n1 A ") && md.contains("attn×2"),
             "the wiring diagram letter and marker change:\n{md}"
         );
         assert!(
@@ -1143,7 +1147,10 @@ mod tests {
         g.finalize();
 
         let md = topology_markdown(&g, None);
-        assert!(md.contains("| emb→4 |"), "the Body column names the table:\n{md}");
+        assert!(
+            md.contains("| emb→4 |"),
+            "the Body column names the table:\n{md}"
+        );
         assert!(md.contains("n0 E "), "the diagram letter is E:\n{md}");
         assert!(md.contains("emb→4"), "the diagram label says what it is");
         assert!(

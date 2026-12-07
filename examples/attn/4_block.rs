@@ -123,9 +123,7 @@
 //! source env_setup.sh && cargo run --example attn_4_block
 //! ```
 
-use gras::flodl::nn::{
-    LayerNorm, Linear, Module, MultiheadAttention, Parameter, RotaryEmbedding,
-};
+use gras::flodl::nn::{LayerNorm, Linear, Module, MultiheadAttention, Parameter, RotaryEmbedding};
 use gras::flodl::{Device, Tensor, TensorOptions, Variable};
 
 const B: i64 = 2;
@@ -277,7 +275,12 @@ fn main() -> gras::flodl::tensor::Result<()> {
     for (name, p) in &parts {
         println!("  {:22} {:>10}  {:>6}", name, numel(p), p.len());
     }
-    println!("  {:22} {:>10}  {:>6}", "ONE block", numel(&params), params.len());
+    println!(
+        "  {:22} {:>10}  {:>6}",
+        "ONE block",
+        numel(&params),
+        params.len()
+    );
     // No position table appears anywhere above: RoPE is arithmetic, not weights.
     println!("  position table: none — RoPE rotates query/key, so 0 params.");
 
@@ -290,7 +293,10 @@ fn main() -> gras::flodl::tensor::Result<()> {
     let x = Variable::new(Tensor::randn(&[B, T, D], f32_cpu())?, false);
     let y = block.forward(&x)?;
     assert_eq!(y.shape(), vec![B, T, D], "the block changed the shape");
-    println!("\n  shape: [{B}, {T}, {D}] -> {:?}                  ok", y.shape());
+    println!(
+        "\n  shape: [{B}, {T}, {D}] -> {:?}                  ok",
+        y.shape()
+    );
 
     // --- property 2: repeating the block is weight-sharing -------------------
     // Same `block`, same weights, three passes. Nothing is cloned.
@@ -319,7 +325,9 @@ fn main() -> gras::flodl::tensor::Result<()> {
         numel(&params),
         numel(&block.parameters())
     );
-    println!("  pass 1 vs pass 3: max|delta| = {moved:.6} — the weights are reused, and they do work");
+    println!(
+        "  pass 1 vs pass 3: max|delta| = {moved:.6} — the weights are reused, and they do work"
+    );
     // NOTE (efficiency): reusing one weight set is the whole trick gras's `recur`
     // gene already gives you, and it is a real technique (ALBERT shares blocks,
     // and "weight tying" between embed and head does the same for parameters).
@@ -333,9 +341,16 @@ fn main() -> gras::flodl::tensor::Result<()> {
 
     // --- and the block is not "do nothing" ----------------------------------
     let passed_through = max_abs_diff(&x.data().to_f32_vec()?, &first_out);
-    assert!(passed_through > 1e-6, "the block was the identity on this input");
-    println!("  x vs one block:   max|delta| = {passed_through:.6} — it transforms, it is not the identity");
+    assert!(
+        passed_through > 1e-6,
+        "the block was the identity on this input"
+    );
+    println!(
+        "  x vs one block:   max|delta| = {passed_through:.6} — it transforms, it is not the identity"
+    );
 
-    println!("\nattn_4_block: d -> d, no position table, repeatable for free — rung 5 can wire it.");
+    println!(
+        "\nattn_4_block: d -> d, no position table, repeatable for free — rung 5 can wire it."
+    );
     Ok(())
 }

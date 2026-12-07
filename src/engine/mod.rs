@@ -16,7 +16,7 @@ pub use config::{
 };
 pub use core::CoreEngine;
 pub use founding::seed::{SeedOutcome, SeedPick, resolve as resolve_seed_source};
-pub use start::rl_engine::RlEngine;
 pub use start::nlp_engine::NlpEngine;
+pub use start::rl_engine::RlEngine;
 pub use start::run_spec::{NlpSpec, RLSpec, RunSpec, StreamShape, TabularSpec};
 pub use start::tabular_engine::TabularEngine;

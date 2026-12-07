@@ -4,7 +4,6 @@ use super::loss::*;
 use super::metric::*;
 use flodl::{Device, Tensor, Variable};
 
-
 fn var(xs: &[f32], shape: &[i64]) -> Variable {
     Variable::new(Tensor::from_f32(xs, shape, Device::CPU).unwrap(), false)
 }
@@ -85,10 +84,7 @@ fn auroc_is_one_perfect_zero_reversed_half_tied() {
 
 /// Integer targets (Int64), the shape the cache writes.
 fn ids(xs: &[i64], shape: &[i64]) -> Variable {
-    Variable::new(
-        Tensor::from_i64(xs, shape, Device::CPU).unwrap(),
-        false,
-    )
+    Variable::new(Tensor::from_i64(xs, shape, Device::CPU).unwrap(), false)
 }
 
 /// Two positions, two characters, worked out by hand: position 0 is a coin

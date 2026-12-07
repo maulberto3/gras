@@ -102,10 +102,7 @@ impl AttnBody {
         } else {
             Some(Linear::on_device(in_dim, d, device)?)
         };
-        let opts = TensorOptions {
-            dtype,
-            device,
-        };
+        let opts = TensorOptions { dtype, device };
         // eli5: ones everywhere above the diagonal, zero elsewhere — the mask's
         // convention is true/non-zero = "blocked".
         let mask = Tensor::ones(&[seq_len, seq_len], opts)?.triu(1)?;
@@ -260,7 +257,12 @@ impl AttnBody {
     }
 
     /// Read the projections back out of a flat blob, in export order.
-    pub fn import_from(&mut self, blob: &[f32], cursor: &mut usize, seen: &mut usize) -> Result<()> {
+    pub fn import_from(
+        &mut self,
+        blob: &[f32],
+        cursor: &mut usize,
+        seen: &mut usize,
+    ) -> Result<()> {
         for p in self.parameters() {
             let var = &p.variable;
             let data = var.data();
@@ -369,7 +371,10 @@ mod tests {
         );
         let y = wider.forward(&x).unwrap();
         assert_eq!(y.data().shape(), vec![1, 4, 8]);
-        assert!(same.forward(&x).is_err(), "a bare body refuses the wide input");
+        assert!(
+            same.forward(&x).is_err(),
+            "a bare body refuses the wide input"
+        );
     }
 
     /// A different time axis is refused, not silently broadcast.

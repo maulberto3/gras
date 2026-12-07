@@ -3,7 +3,6 @@
 
 //! Materialization of a gras graph — the flodl [`Module`].
 
-
 use flodl::nn::{Linear, Module};
 use flodl::{DType, Device, Tensor};
 use tracing::debug;
@@ -373,8 +372,7 @@ impl Network {
             .first()
             .map(|n| n.body.is_embedding())
             .unwrap_or(false);
-        let recur_outer =
-            topo.recur && !input_embeds && node_dims[0].0 == node_dims[output_node].1;
+        let recur_outer = topo.recur && !input_embeds && node_dims[0].0 == node_dims[output_node].1;
         let name = format!("network_{}_{}", graph.id, fastrand::u64(..));
         debug!(
             "Network::build -- {} port_proj_levels, dims={:?}",

@@ -56,11 +56,14 @@ pub(crate) const COL_TICKET: &str = "ticket minmax (T = p_min + (p_max − p_min
 pub(crate) const COL_TICKET_TILTED: &str = "ticket minmax (T = p_min + (p_max − p_min) × Fm⁻)";
 /// The ticket with a `fewest_updates` leg (`train_ticket`): the product is the place times `Um`.
 pub(crate) const COL_TICKET_UP: &str = "ticket minmax (T = p_min + (p_max − p_min) × Fm⁺ × Um⁻)";
-pub(crate) const COL_TICKET_UP_TILTED: &str = "ticket minmax (T = p_min + (p_max − p_min) × Fm⁻ × Um⁻)";
+pub(crate) const COL_TICKET_UP_TILTED: &str =
+    "ticket minmax (T = p_min + (p_max − p_min) × Fm⁻ × Um⁻)";
 /// The ticket with a `most_updates` leg: the updates factor is read forward, so the equation names
 /// `Um⁺` and the cell FALLS for the net that has trained least.
-pub(crate) const COL_TICKET_UP_PLUS: &str = "ticket minmax (T = p_min + (p_max − p_min) × Fm⁺ × Um⁺)";
-pub(crate) const COL_TICKET_UP_PLUS_TILTED: &str = "ticket minmax (T = p_min + (p_max − p_min) × Fm⁻ × Um⁺)";
+pub(crate) const COL_TICKET_UP_PLUS: &str =
+    "ticket minmax (T = p_min + (p_max − p_min) × Fm⁺ × Um⁺)";
+pub(crate) const COL_TICKET_UP_PLUS_TILTED: &str =
+    "ticket minmax (T = p_min + (p_max − p_min) × Fm⁻ × Um⁺)";
 
 /// The place cell this run prints — ONE function, so the header and its legend key cannot drift.
 pub(crate) fn fit_minmax_column(inverted: bool) -> &'static str {

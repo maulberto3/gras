@@ -6,11 +6,9 @@ use flodl::nn::{Linear, Module, Parameter};
 use flodl::{DType, Device, Tensor, Variable};
 use tracing::debug;
 
-
 use crate::graph::node::Node;
 use crate::graph::op::NodeBody;
 use crate::graph::topology::{CombineOp, Connection, Port};
-
 
 // ── NetworkOptions — execution knobs ──────────────────────────────────────
 
@@ -113,7 +111,6 @@ pub struct Network {
 }
 
 impl Network {
-
     /// True when the Input node is a lookup table, i.e. the net reads token IDS.
     ///
     /// eli5: every caller that feeds the net has to know whether the input is a
@@ -461,8 +458,8 @@ impl Module for Network {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::topology::Topology;
     use crate::graph::node::Activation;
+    use crate::graph::topology::Topology;
     use flodl::{DType, Tensor, TensorOptions};
 
     fn cpu_opts() -> TensorOptions {
@@ -1520,10 +1517,7 @@ mod var_dim_test {
 
         let net = Network::build(&graph, Device::CPU).unwrap();
         let ids: Vec<i64> = (0..8).collect();
-        let input = Variable::new(
-            Tensor::from_i64(&ids, &[2, 4], Device::CPU).unwrap(),
-            false,
-        );
+        let input = Variable::new(Tensor::from_i64(&ids, &[2, 4], Device::CPU).unwrap(), false);
         let out = net.forward(&input).unwrap();
         assert_eq!(
             out.shape(),

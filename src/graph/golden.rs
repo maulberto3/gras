@@ -135,8 +135,18 @@ fn golden_json_reload_rebuilds_the_same_genome() {
         bits_hash(&after.export_weights().expect("weights export"))
     );
     assert_eq!(
-        before.forward(&golden_input()).unwrap().data().to_f32_vec().unwrap(),
-        after.forward(&golden_input()).unwrap().data().to_f32_vec().unwrap()
+        before
+            .forward(&golden_input())
+            .unwrap()
+            .data()
+            .to_f32_vec()
+            .unwrap(),
+        after
+            .forward(&golden_input())
+            .unwrap()
+            .data()
+            .to_f32_vec()
+            .unwrap()
     );
 }
 
@@ -185,7 +195,9 @@ fn an_attention_body_takes_its_own_time_axis_only() {
     let graph = golden_attn_graph();
     let net = Network::build(&graph, Device::CPU).expect("an attn genome builds");
     let ok = Tensor::from_f32(&vec![0.3; 2 * 4 * 4], &[2, 4, 4], Device::CPU).unwrap();
-    let out = net.forward(&Variable::new(ok, false)).expect("T=4 forwards");
+    let out = net
+        .forward(&Variable::new(ok, false))
+        .expect("T=4 forwards");
     assert_eq!(out.data().shape(), &[2, 4, 4]);
 
     let wrong = Tensor::from_f32(&vec![0.3; 2 * 5 * 4], &[2, 5, 4], Device::CPU).unwrap();

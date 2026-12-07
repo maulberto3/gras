@@ -8,7 +8,6 @@ use super::node::*;
 use super::topology::*;
 
 impl Topology {
-
     /// Append one random hidden node whose port counts come from the options ranges;
     /// its id is the current node count, so ids stay contiguous.
     pub fn create_random_hidden_node(&mut self) {
@@ -239,7 +238,11 @@ impl Topology {
 
     /// Find a hidden node with the same interface in both topologies
     /// (`num_inputs`/`num_outputs`); returns indices into each hidden-only list.
-    pub(crate) fn find_matching_node(a: &Topology, b: &Topology, rng: &mut Rng) -> Option<(usize, usize)> {
+    pub(crate) fn find_matching_node(
+        a: &Topology,
+        b: &Topology,
+        rng: &mut Rng,
+    ) -> Option<(usize, usize)> {
         let ha: Vec<usize> = a
             .nodes
             .iter()
@@ -440,7 +443,12 @@ impl Topology {
     /// Replace every hidden node of `topo` from `pivot` onward with `tail`, leaving Input/Output
     /// where they are. `hidden` is the PRE-splice index list, so `hidden[pivot]` is still the
     /// insert point after the dropped nodes are removed (everything before it is kept, in order).
-    pub(crate) fn replace_hidden_tail(topo: &mut Topology, hidden: &[usize], pivot: usize, tail: &[Node]) {
+    pub(crate) fn replace_hidden_tail(
+        topo: &mut Topology,
+        hidden: &[usize],
+        pivot: usize,
+        tail: &[Node],
+    ) {
         let start = hidden[pivot];
         let mut ordinal = 0usize;
         topo.nodes.retain(|node| {

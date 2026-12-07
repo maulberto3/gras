@@ -313,12 +313,7 @@ pub fn cache_key(corpus: &str, spec: WindowSpec, stride: usize) -> String {
 }
 
 /// [`cache_key`], with the input shape as part of the identity.
-pub fn cache_key_for(
-    corpus: &str,
-    spec: WindowSpec,
-    stride: usize,
-    form: InputForm,
-) -> String {
+pub fn cache_key_for(corpus: &str, spec: WindowSpec, stride: usize, form: InputForm) -> String {
     let mut bytes = Vec::with_capacity(corpus.len() + 32);
     bytes.extend_from_slice(corpus.as_bytes());
     // eli5: the target format is part of the key, so switching one-hot → ids
@@ -406,7 +401,9 @@ pub fn build_or_load_with(
     save_tensor(&dir.join("tokens.bin"), &tokens_tensor)?;
     fs::write(
         dir.join("vocab.json"),
-        vocab.to_json().map_err(|e| DataError::Json(format!("vocab.json: {e}")))?,
+        vocab
+            .to_json()
+            .map_err(|e| DataError::Json(format!("vocab.json: {e}")))?,
     )
     .map_err(|source| DataError::Io {
         path: dir.join("vocab.json").display().to_string(),
@@ -471,10 +468,7 @@ pub fn generate_text(
         // `[1, T]`, a plain Linear wants the one-hot `[1, T, V]`.
         let x = if net.input_is_embedding() {
             let ids: Vec<i64> = window.iter().map(|&i| i as i64).collect();
-            Variable::new(
-                Tensor::from_i64(&ids, &[1, seq_len as i64], device)?,
-                false,
-            )
+            Variable::new(Tensor::from_i64(&ids, &[1, seq_len as i64], device)?, false)
         } else {
             let mut flat = vec![0.0f32; seq_len * classes];
             for (t, &id) in window.iter().enumerate() {
@@ -573,9 +567,25 @@ mod tests {
         // (a second would run past the end), and it reads abc with answer bcd.
         let vocab = Vocab::from_text("abcdef");
         let tokens = vocab.encode("abcdef");
-        let ds = windows(&tokens, vocab.len(), WindowSpec { seq_len: 3, windows: 2 }).unwrap();
-        assert_eq!(ds.inputs.shape(), &[1, 3, 7], "input is still one-hot [n, T, V]");
-        assert_eq!(ds.targets.shape(), &[1, 3], "target is the answer's id [n, T]");
+        let ds = windows(
+            &tokens,
+            vocab.len(),
+            WindowSpec {
+                seq_len: 3,
+                windows: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ds.inputs.shape(),
+            &[1, 3, 7],
+            "input is still one-hot [n, T, V]"
+        );
+        assert_eq!(
+            ds.targets.shape(),
+            &[1, 3],
+            "target is the answer's id [n, T]"
+        );
 
         // eli5: read one-hot rows back as ids — every row has exactly one 1.0.
         let ids = |t: &Tensor| -> Vec<usize> {
@@ -613,7 +623,11 @@ mod tests {
         )
         .unwrap();
         assert!(ds.inputs_are_ids());
-        assert_eq!(ds.inputs.shape(), &[2, 3], "[windows, time] — no vocab axis");
+        assert_eq!(
+            ds.inputs.shape(),
+            &[2, 3],
+            "[windows, time] — no vocab axis"
+        );
         assert_eq!(ds.inputs.to_i64_vec().unwrap(), vec![1, 2, 3, 4, 5, 6]);
         assert_eq!(ds.targets.shape(), &[2, 3]);
     }
@@ -650,7 +664,14 @@ mod tests {
     fn too_short_a_corpus_is_an_error() {
         let vocab = Vocab::from_text("ab");
         let tokens = vocab.encode("ab");
-        let err = windows(&tokens, vocab.len(), WindowSpec { seq_len: 2, windows: 1 });
+        let err = windows(
+            &tokens,
+            vocab.len(),
+            WindowSpec {
+                seq_len: 2,
+                windows: 1,
+            },
+        );
         assert!(err.is_err(), "T=2 on 2 tokens has no follower to predict");
     }
 
@@ -662,7 +683,10 @@ mod tests {
         let corpus = root.join("corpus.txt");
         fs::create_dir_all(&root).unwrap();
         fs::write(&corpus, "the quick brown fox jumps over the lazy dog").unwrap();
-        let spec = WindowSpec { seq_len: 4, windows: 6 };
+        let spec = WindowSpec {
+            seq_len: 4,
+            windows: 6,
+        };
 
         let first = build_or_load(&corpus, &root.join("attn"), spec).unwrap();
         assert!(first.rebuilt, "the first call has to build");
@@ -676,8 +700,15 @@ mod tests {
         assert_eq!(first.vocab, second.vocab);
 
         // eli5: a different context is a different folder — never a stale read.
-        let other = build_or_load(&corpus, &root.join("attn"), WindowSpec { seq_len: 8, windows: 6 })
-            .unwrap();
+        let other = build_or_load(
+            &corpus,
+            &root.join("attn"),
+            WindowSpec {
+                seq_len: 8,
+                windows: 6,
+            },
+        )
+        .unwrap();
         assert!(other.rebuilt);
         assert_ne!(other.dir, first.dir);
 
@@ -692,7 +723,10 @@ mod tests {
         let corpus = root.join("corpus.txt");
         fs::create_dir_all(&root).unwrap();
         fs::write(&corpus, "abcabcabcabcabcabcabc").unwrap();
-        let spec = WindowSpec { seq_len: 3, windows: 4 };
+        let spec = WindowSpec {
+            seq_len: 3,
+            windows: 4,
+        };
         let first = build_or_load(&corpus, &root.join("attn"), spec).unwrap();
         assert!(first.rebuilt);
 
@@ -724,16 +758,19 @@ mod tests {
     #[test]
     fn generation_is_deterministic_and_always_feeds_a_full_window() {
         use crate::graph::network::Network;
-        use crate::graph::topology::{Connection, Port, Topology, TopologyOptions};
         use crate::graph::node::Node;
+        use crate::graph::topology::{Connection, Port, Topology, TopologyOptions};
 
         let vocab = Vocab::from_text("abc");
-        let mut g = Topology::new(1, Some(TopologyOptions {
-            input_dim: Some(vocab.len()),
-            output_dim: Some(vocab.len()),
-            dropout_prob: 0.0,
-            ..Default::default()
-        }));
+        let mut g = Topology::new(
+            1,
+            Some(TopologyOptions {
+                input_dim: Some(vocab.len()),
+                output_dim: Some(vocab.len()),
+                dropout_prob: 0.0,
+                ..Default::default()
+            }),
+        );
         g.nodes.push(Node::new_input(0, 1));
         g.nodes.push(Node::new_hidden(1, 1, 1));
         g.nodes.push(Node::new_output(2, 1, 1));

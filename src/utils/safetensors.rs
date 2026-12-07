@@ -57,11 +57,7 @@ fn collect_tensors(net: &Network) -> Result<Vec<TensorBlob>> {
         // eli5: every body names its own tensors relative to the node. A new body
         // therefore cannot be forgotten here — it has to answer this call.
         for (suffix, parameter) in body.named_parameters() {
-            push_parameter(
-                &mut blobs,
-                &format!("node{idx}.{suffix}"),
-                &parameter,
-            )?;
+            push_parameter(&mut blobs, &format!("node{idx}.{suffix}"), &parameter)?;
         }
     }
     // `proj<N>_<port>_0`: one bridge per input port, so the trailing source index
@@ -474,7 +470,11 @@ mod tests {
             "node1.attn.q_proj.weight",
             "node1.attn.out_proj.bias",
         ] {
-            assert!(header.contains_key(name), "missing {name}: {:?}", header.keys());
+            assert!(
+                header.contains_key(name),
+                "missing {name}: {:?}",
+                header.keys()
+            );
         }
 
         let mut net2 = Network::build(&graph, flodl::tensor::Device::CPU).unwrap();

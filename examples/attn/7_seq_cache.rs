@@ -10,7 +10,7 @@ use std::fs;
 
 use gras::flodl::Tensor;
 use gras::{
-    Device, Vocab, Variable, WindowSpec, build_or_load_seq_cache, load_tokens, next_token_nll,
+    Device, Variable, Vocab, WindowSpec, build_or_load_seq_cache, load_tokens, next_token_nll,
 };
 
 /// Fallback corpus when no path is given: the crate's own README, so the demo
@@ -44,15 +44,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fs::metadata(&corpus_path)?.len(),
         load_tokens(&first.dir)?.len()
     );
-    println!("vocab      V={}  {}", first.vocab.len(), alphabet(&first.vocab));
-    println!("key        {}", first.dir.file_name().unwrap().to_string_lossy());
+    println!(
+        "vocab      V={}  {}",
+        first.vocab.len(),
+        alphabet(&first.vocab)
+    );
+    println!(
+        "key        {}",
+        first.dir.file_name().unwrap().to_string_lossy()
+    );
     println!("inputs     {:?}", first.dataset.inputs.shape());
     println!(
         "targets    {:?} {:?} (ids, one number per position)",
         first.dataset.targets.shape(),
         first.dataset.targets.dtype()
     );
-    println!("built      {} (true = this call cut the windows)", first.rebuilt);
+    println!(
+        "built      {} (true = this call cut the windows)",
+        first.rebuilt
+    );
 
     // ── the one number that proves the loss is wired ──────────────────────
     // eli5: a model that scores every character equally is guessing, so its
@@ -60,19 +70,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // axis or the wrong target.
     let (rows, time, vocab) = shape3(&first.dataset.inputs);
     let blind = Variable::new(
-        Tensor::from_f32(&vec![0.0; (rows * time * vocab) as usize], &[rows, time, vocab], Device::CPU)?,
+        Tensor::from_f32(
+            &vec![0.0; (rows * time * vocab) as usize],
+            &[rows, time, vocab],
+            Device::CPU,
+        )?,
         false,
     );
     let target = Variable::new(first.dataset.targets.clone(), false);
     let loss = next_token_nll(&blind, &target)?;
-    println!(
-        "blind loss {loss:.4}  (ln V = {:.4})",
-        (vocab as f32).ln()
-    );
+    println!("blind loss {loss:.4}  (ln V = {:.4})", (vocab as f32).ln());
 
     // ── second call: reads ────────────────────────────────────────────────
     let again = build_or_load_seq_cache(&corpus_path, &root.join("attn"), spec)?;
-    println!("rebuilt    {} (false = it read the cache instead)", again.rebuilt);
+    println!(
+        "rebuilt    {} (false = it read the cache instead)",
+        again.rebuilt
+    );
 
     // ── a different context is a different key ────────────────────────────
     let longer = WindowSpec {
@@ -92,7 +106,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = tokens.len() / 2;
     let read: Vec<usize> = tokens[start..start + spec.seq_len].to_vec();
     let answer: Vec<usize> = tokens[start + 1..start + spec.seq_len + 1].to_vec();
-    println!("window     {:?} → {:?}", first.vocab.decode(&read), first.vocab.decode(&answer));
+    println!(
+        "window     {:?} → {:?}",
+        first.vocab.decode(&read),
+        first.vocab.decode(&answer)
+    );
 
     Ok(())
 }

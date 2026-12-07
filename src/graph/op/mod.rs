@@ -136,7 +136,12 @@ impl NodeBody {
     ///
     /// eli5: the values adopt the DESTINATION parameter's shape and dtype, so an
     /// f32 blob from an older run can seed a bf16 net without silent widening.
-    pub fn import_from(&mut self, blob: &[f32], cursor: &mut usize, seen: &mut usize) -> Result<()> {
+    pub fn import_from(
+        &mut self,
+        blob: &[f32],
+        cursor: &mut usize,
+        seen: &mut usize,
+    ) -> Result<()> {
         match self {
             NodeBody::Attn(body) => return body.import_from(blob, cursor, seen),
             // eli5: a table imports through the same one-tensor path as a Linear's
@@ -238,7 +243,12 @@ fn copy_var(dst: &Variable, src: &Variable) -> Result<()> {
 /// Build a tensor from f32 values at the requested dtype.
 ///
 /// eli5: f32 in, destination dtype out — the one place a blob becomes weights.
-pub(crate) fn tensor_at(vals: &[f32], shape: &[i64], device: Device, dtype: DType) -> Result<Tensor> {
+pub(crate) fn tensor_at(
+    vals: &[f32],
+    shape: &[i64],
+    device: Device,
+    dtype: DType,
+) -> Result<Tensor> {
     let t = Tensor::from_f32(vals, shape, device)?;
     if dtype == DType::Float32 {
         Ok(t)

@@ -54,8 +54,6 @@ impl NlpEngine {
         fitness: Fitness,
         trainer: impl TabularStep + 'static,
     ) -> Result<Self> {
-        Ok(Self(TabularEngine::resume_from(
-            run_dir, fitness, trainer,
-        )?))
+        Ok(Self(TabularEngine::resume_from(run_dir, fitness, trainer)?))
     }
 }

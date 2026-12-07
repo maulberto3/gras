@@ -7,7 +7,6 @@ use super::node::*;
 use super::topology::*;
 
 impl Topology {
-
     /// Finalize the graph: scaffold the skeleton, wire every port, and auto-de-orphan
     /// dangling outputs — one call turns a pile of nodes into a complete graph.
     pub fn finalize(&mut self) {

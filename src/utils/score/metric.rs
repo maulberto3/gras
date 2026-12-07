@@ -4,7 +4,6 @@
 use flodl::Variable;
 use flodl::tensor::Result;
 
-
 /// `1 − SS_res/SS_tot` — fraction of target variance explained (higher = better; `1.0` = perfect).
 pub fn r2_score(pred: &Variable, y: &Variable) -> Result<f32> {
     let t = y.data().to_f32_vec()?;

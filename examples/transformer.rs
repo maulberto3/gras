@@ -168,24 +168,49 @@ struct Cli {
 
     /// Input PORTS per hidden node: the lower sampling bound. `1` keeps every node a
     /// single-stream stage; it is not the number of Input nodes (there is always one).
-    #[arg(long, value_name = "N", default_value_t = 1, help_heading = "Search space")]
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 1,
+        help_heading = "Search space"
+    )]
     inputs_min: usize,
 
     /// Input ports per hidden node: the upper sampling bound.
-    #[arg(long, value_name = "N", default_value_t = 1, help_heading = "Search space")]
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 1,
+        help_heading = "Search space"
+    )]
     inputs_max: usize,
 
     /// Output PORTS per hidden node: the lower sampling bound.
-    #[arg(long, value_name = "N", default_value_t = 1, help_heading = "Search space")]
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 1,
+        help_heading = "Search space"
+    )]
     outputs_min: usize,
 
     /// Output ports per hidden node: the upper sampling bound.
-    #[arg(long, value_name = "N", default_value_t = 1, help_heading = "Search space")]
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 1,
+        help_heading = "Search space"
+    )]
     outputs_max: usize,
 
     /// Counter stride of the hidden-width range (`16` = 16, 32, 48, …). Attention
     /// needs an even slice per head, so `16` keeps every default width 4-head safe.
-    #[arg(long, value_name = "N", default_value_t = 16, help_heading = "Search space")]
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 16,
+        help_heading = "Search space"
+    )]
     hidden_dim_stride: usize,
 
     /// Drift on a crossover child's inherited genes — mask bits, activations, combine/standardize,
@@ -200,7 +225,12 @@ struct Cli {
     drift: f32,
 
     /// Dropout probability applied when building the run's networks.
-    #[arg(long, value_name = "P", default_value_t = 0.20, help_heading = "Search space")]
+    #[arg(
+        long,
+        value_name = "P",
+        default_value_t = 0.20,
+        help_heading = "Search space"
+    )]
     dropout: f32,
 
     /// Recurrence: every hidden node whose input width equals its output width feeds its
@@ -217,7 +247,12 @@ struct Cli {
     recur: bool,
 
     /// Candidates one mutation may spend clearing the floor; the most novel refusal is taken anyway.
-    #[arg(long, value_name = "N", default_value_t = 5, help_heading = "Search space")]
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 5,
+        help_heading = "Search space"
+    )]
     mutation_novelty_draws: usize,
 
     /// What the race RANKS on: `accuracy` (next-token top-1, maximized — the default)
@@ -243,7 +278,12 @@ struct Cli {
     /// Characters the champion writes after the race (greedy, one at a time).
     /// eli5: `0` turns the card off; anything else is appended to `--prompt` and
     /// printed once the race's final table is done.
-    #[arg(long, value_name = "N", default_value_t = 240, help_heading = "Inference")]
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 240,
+        help_heading = "Inference"
+    )]
     generate: usize,
 
     /// Text the champion continues. Its last `--seq-len` characters are the window;
@@ -311,7 +351,11 @@ fn main() {
         gras::load_tokens(&cache.dir).map(|t| t.len()).unwrap_or(0),
         vocab_size,
         cache.dataset.inputs.shape(),
-        if cache.rebuilt { " (built)" } else { " (cached)" }
+        if cache.rebuilt {
+            " (built)"
+        } else {
+            " (cached)"
+        }
     );
 
     // STEP 2 — the objective: rank on being right, train on the cross-entropy. The two

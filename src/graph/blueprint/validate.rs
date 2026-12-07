@@ -7,7 +7,6 @@ use crate::utils::error::TopologyError;
 use crate::utils::graph_utils::node_orphan_counts;
 
 impl Topology {
-
     /// Check the graph is executable before building: contiguous ids, forward-only
     /// wires, in-range ports, output 1:1, no orphaned inputs. `Network::build` calls
     pub fn validate(&self) -> Result<(), TopologyError> {

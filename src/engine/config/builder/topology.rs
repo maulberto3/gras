@@ -188,8 +188,7 @@ impl RaceConfigBuilder {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.cfg.topology.body_pool =
-            pool.into_iter().map(|s| s.as_ref().to_string()).collect();
+        self.cfg.topology.body_pool = pool.into_iter().map(|s| s.as_ref().to_string()).collect();
         self
     }
 

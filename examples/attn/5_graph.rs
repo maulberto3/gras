@@ -180,6 +180,8 @@ fn main() -> gras::flodl::tensor::Result<()> {
     println!("  Production stacks fuse add+layernorm into one kernel; gras has no fusion,");
     println!("  so the separate add node costs a real pass — and is still the only");
     println!("  correct shape available today.");
-    println!("\nattn_5_graph: non-sequential wiring works; the residual node is the one rule — rung 6 trains it.");
+    println!(
+        "\nattn_5_graph: non-sequential wiring works; the residual node is the one rule — rung 6 trains it."
+    );
     Ok(())
 }

@@ -589,7 +589,10 @@ mod tests {
         // 7 is odd: no head count gives an even slice, so the node stays dense.
         assert_eq!(attn(2).repaired_for_width(7), NodeBodyGene::Linear);
         // A dense gene is already legal and must never be promoted.
-        assert_eq!(NodeBodyGene::Linear.repaired_for_width(8), NodeBodyGene::Linear);
+        assert_eq!(
+            NodeBodyGene::Linear.repaired_for_width(8),
+            NodeBodyGene::Linear
+        );
     }
 
     #[test]
