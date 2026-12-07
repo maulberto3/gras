@@ -32,9 +32,7 @@ impl TabularEngine {
 
     /// Build a tabular run from a [`TabularSpec`](crate::engine::start::run_spec::TabularSpec) directly — the typed-spec path
     /// (no enum round-trip); the trainer is auto-boxed.
-    pub fn from_tabular_spec<T: crate::trainer::TabularStep + 'static>(
-        spec: crate::engine::start::run_spec::TabularSpec<T>,
-    ) -> Result<Self> {
+    pub fn from_tabular_spec(spec: crate::engine::start::run_spec::TabularSpec) -> Result<Self> {
         let crate::engine::start::run_spec::TabularSpec {
             data_dir,
             config,
@@ -97,13 +95,14 @@ impl TabularEngine {
             children_born_at_clock: header.children_born_at_clock.clone(),
             ..header.clone()
         };
-        // Mode guard: a run dir written by the RL engine cannot be resumed
-        // tabular (no dataset geometry); `engine_mode` is the discriminator.
+        // Mode guard: a run dir written by the RL engine cannot be resumed here (it has
+        // no dataset geometry); `engine_mode` is the discriminator. `nlp` is a dataset
+        // run too, so it replays through the same machinery.
         match header.engine_mode.as_deref() {
-            Some("tabular") | None => {}
+            Some("tabular") | Some("nlp") | None => {}
             Some(other) => {
                 return Err(crate::utils::error::EngineError::InvalidOptions(format!(
-                    "resume: {run_dir_display} was recorded as mode \"{other}\", not \"tabular\" — use RlEngine::resume for RL runs",
+                    "resume: {run_dir_display} was recorded as mode \"{other}\", not a dataset mode — use RlEngine::resume for RL runs",
                     run_dir_display = run_dir.display(),
                 ))
                 .into())

@@ -116,12 +116,18 @@ where
 /// So the gradient crosses the boundary unchanged.
 fn forward_f32(net: &mut Network, inputs: &Tensor, requires_grad: bool) -> Result<Variable> {
     let dtype = net.dtype();
-    let x = if inputs.dtype() == dtype {
+    // eli5: token IDS are indices, not arithmetic — casting them to the net's
+    // float width would turn `42` into a rounded number and look up the wrong row.
+    // Only an id batch stays as it is; every other input follows the net's width.
+    let ids = inputs.dtype() == DType::Int64;
+    let x = if ids || inputs.dtype() == dtype {
         inputs.clone()
     } else {
         inputs.to_dtype(dtype)?
     };
-    let pred = net.forward(&Variable::new(x, requires_grad))?;
+    // eli5: an id tensor cannot require a gradient (it is made of integers). The
+    // TABLE inside the net does, and the lookup pushes the gradient into it.
+    let pred = net.forward(&Variable::new(x, requires_grad && !ids))?;
     if pred.data().dtype() == DType::Float32 {
         Ok(pred)
     } else {
@@ -194,7 +200,9 @@ pub fn bench_eval_forward(
     let reps = reps.max(1);
     net.eval();
     let dtype = net.dtype();
-    let input = if input.dtype() == dtype {
+    // eli5: token ids are INDICES, not numbers — casting them to the net's float dtype
+    // would erase which table row to read, so an `Int64` batch keeps its dtype.
+    let input = if input.dtype() == dtype || input.dtype() == flodl::DType::Int64 {
         input.clone()
     } else {
         input.to_dtype(dtype)?

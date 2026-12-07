@@ -191,6 +191,14 @@ pub struct Reinforce<E: Env> {
     /// The EXAM's rule ([`EVAL_ACTION_RULE`], the greedy head unless a caller sets it): training may explore while the reading stays the policy the net actually plays.
     eval_action_rule: ActionRule,
     softmax_temperature: f32,
+    /// The zero row the optimizer step re-forwards with, kept across steps so a step does
+    /// not allocate and upload one every clock.
+    ///
+    /// eli5: the donated loss already carries the graph being differentiated, so the step
+    /// only needs SOME input to run a forward pass — the numbers are never read. One
+    /// all-zero row does that job forever; it is rebuilt only when the observation width
+    /// changes (a reloaded net can differ from the one this trainer last saw).
+    dummy: Option<(usize, Tensor)>,
 }
 
 impl<E: Env> Reinforce<E> {
@@ -214,6 +222,7 @@ impl<E: Env> Reinforce<E> {
             action_rule: ACTION_RULE,
             eval_action_rule: EVAL_ACTION_RULE,
             softmax_temperature: SOFTMAX_TEMPERATURE,
+            dummy: None,
         }
     }
 
@@ -397,7 +406,7 @@ impl<E: Env> Reinforce<E> {
 
     /// REINFORCE update over the step's played episodes: `−Σ_t Â_t · log π(a_t|s_t)` with a batch-mean baseline and unit-variance advantages, summed over the batch's turns and…
     fn reinforce_update(
-        &self,
+        &mut self,
         net: &mut Network,
         optimizer: &mut dyn Optimizer,
         episodes: &[Episode],
@@ -475,12 +484,22 @@ impl<E: Env> Reinforce<E> {
 
         // The closure ignores `pred`: the graph above is the one being
         // differentiated, and the step only needs SOME input to re-forward.
-        let dummy = Tensor::from_f32(&vec![0.0; input_dim], &[1, input_dim as i64], self.device)?;
+        if !matches!(&self.dummy, Some((w, _)) if *w == input_dim) {
+            self.dummy = Some((
+                input_dim,
+                Tensor::from_f32(&vec![0.0; input_dim], &[1, input_dim as i64], self.device)?,
+            ));
+        }
+        let dummy = &self
+            .dummy
+            .as_ref()
+            .expect("the zero row was just ensured")
+            .1;
         train_one_step_pred_only(
             net,
             optimizer,
             &|_: &Variable| Ok(loss.clone()),
-            &dummy,
+            dummy,
             self.grad_clip,
         )
     }
@@ -501,7 +520,11 @@ impl<E: Env> Reinforce<E> {
             return Ok(Vec::new());
         }
         let t = Tensor::from_f32(outcomes, &[outcomes.len() as i64], self.device)?;
-        let (pred, target) = (Variable::new(t.clone(), false), Variable::new(t, false));
+        // A metric is symmetric in its two arguments here (pred and target are the same
+        // outcomes), so ONE variable serves both roles: `Variable` is an `Rc`, so the
+        // second handle is a refcount bump — a `Tensor` clone would deep-copy the data.
+        let pred = Variable::new(t, false);
+        let target = pred.clone();
         metrics.iter().map(|m| m.score(&pred, &target)).collect()
     }
 }

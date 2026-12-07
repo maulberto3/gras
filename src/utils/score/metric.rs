@@ -1,4 +1,5 @@
-//! Scoring helpers — convenience functions for fitness metrics.
+//! Metrics — scored values that describe a prediction (accuracy, AUROC, R², …).
+//! Higher-is-better unless the doc says otherwise; the fitness layer picks the direction.
 
 use flodl::Variable;
 use flodl::tensor::Result;
@@ -39,6 +40,39 @@ pub fn accuracy_score(pred: &Variable, y: &Variable) -> Result<f32> {
         return Ok(0.0);
     }
     Ok(pa.iter().zip(&ta).filter(|(a, b)| a == b).count() as f32 / n)
+}
+
+/// Fraction of next-token positions whose argmax equals the target id.
+///
+/// eli5: `pred` is `[batch, time, vocab]` and `y` is the Int64 `[batch, time]`
+/// of the tokens that actually came next. This is `accuracy_score` with the
+/// class axis moved to the last dim: the sequence twin of a classification
+/// metric, so a race can rank on "how often right" while the trainer still
+/// minimizes the next-token NLL.
+pub fn next_token_accuracy(pred: &Variable, y: &Variable) -> Result<f32> {
+    let shape = pred.data().shape().to_vec();
+    if shape.len() != 3 {
+        return Err(flodl::tensor::TensorError::new(&format!(
+            "next_token_accuracy expects [batch, time, vocab], got {shape:?}"
+        )));
+    }
+    let y_shape = y.data().shape().to_vec();
+    if y_shape != [shape[0], shape[1]] || y.data().dtype() != flodl::DType::Int64 {
+        return Err(flodl::tensor::TensorError::new(&format!(
+            "next_token_accuracy expects Int64 targets [batch, time] = {:?}, got {:?} {:?}",
+            [shape[0], shape[1]],
+            y.data().dtype(),
+            y_shape
+        )));
+    }
+    // eli5: an empty batch has no positions to be right about.
+    if shape[0] * shape[1] == 0 {
+        return Ok(0.0);
+    }
+    let picked = pred.data().argmax(-1, false)?.to_i64_vec()?;
+    let target = y.data().to_i64_vec()?;
+    let hits = picked.iter().zip(&target).filter(|(a, b)| a == b).count();
+    Ok(hits as f32 / picked.len() as f32)
 }
 
 /// Macro F1 from argmax class vectors (per-class F1 averaged over classes).
@@ -313,146 +347,4 @@ pub fn precision_from_vecs(pa: &[i64], ta: &[i64], classes: usize) -> f32 {
         }
     }
     sum / classes as f32
-}
-
-/// Softmax cross-entropy against a **one-hot** target, computed as `−mean(one_hot ·
-/// log_softmax(pred))` (lower = better).
-pub fn cross_entropy_onehot(pred: &Variable, y: &Variable) -> Result<f32> {
-    let n = y.data().shape()[0] as f32;
-    if n == 0.0 {
-        return Ok(0.0);
-    }
-    let ls = pred.data().log_softmax(1)?;
-    let masked = ls.mul(&y.data())?;
-    Ok(-masked.sum()?.item()? as f32 / n)
-}
-
-/// Label-smoothed CE loss (for backward): the one-hot target is softened
-/// `1−ε` on the true class and `ε/n_classes` elsewhere. `ε = 0` = plain CE.
-pub fn label_smoothing_cross_entropy_loss(
-    pred: &Variable,
-    y: &Variable,
-    smoothing: f32,
-) -> Result<Variable> {
-    let n_classes = y.data().shape()[1] as f32;
-    let scale = flodl::Tensor::from_f32(&[1.0 - smoothing], &[1], y.data().device())?;
-    let off = flodl::Tensor::from_f32(&[smoothing / n_classes], &[1], y.data().device())?;
-    let smoothed_y = y.data().mul(&scale)?.add(&off)?;
-    cross_entropy_onehot_loss(pred, &Variable::new(smoothed_y, false))
-}
-
-/// Focal loss against a ONE-HOT target: `−(1−p_t)^γ·log p_t`, averaged over rows.
-pub fn focal_loss_onehot(pred: &Variable, y: &Variable, gamma: f32) -> Result<Variable> {
-    let log_p = pred.data().log_softmax(1)?;
-    // One term per row: the true class's log-probability, then its probability.
-    let log_pt = log_p.mul(&y.data())?.sum_dims(&[1], false)?;
-    let pt = log_pt.exp()?;
-    // (1 − p_t)^γ — the modulating factor.
-    let weight = pt.neg()?.add_scalar(1.0)?.pow_scalar(gamma as f64)?;
-    // mean over rows of −(1−p_t)^γ log p_t, matching the CE reduction.
-    let per_row = weight.mul(&log_pt)?.neg()?;
-    Ok(Variable::new(per_row.mean()?, false))
-}
-
-/// Softmax cross-entropy loss tensor (for backward).
-pub fn cross_entropy_onehot_loss(pred: &Variable, y: &Variable) -> Result<Variable> {
-    let ls = pred.data().log_softmax(1)?;
-    let masked = ls.mul(&y.data())?;
-    let neg = flodl::Tensor::from_f32(&[-1.0], &[1], masked.device())?;
-    let n = flodl::Tensor::from_f32(&[y.data().shape()[0] as f32], &[1], y.data().device())?;
-    Ok(Variable::new(masked.sum()?.mul(&neg)?.div(&n)?, false))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use flodl::{Device, Tensor};
-
-    fn var(xs: &[f32], shape: &[i64]) -> Variable {
-        Variable::new(Tensor::from_f32(xs, shape, Device::CPU).unwrap(), false)
-    }
-
-    /// Three rows, one target class each; row 2 puts its truth SECOND.
-    fn three_class_case() -> (Variable, Variable) {
-        (
-            var(
-                &[
-                    3.0, 0.0, 0.0, // truth 0 — top-1
-                    0.0, 3.0, 0.5, // truth 1 — top-1
-                    0.0, 3.0, 1.0, // truth 2 — ranked 3rd, so top-2 hit, top-1 miss
-                ],
-                &[3, 3],
-            ),
-            var(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], &[3, 3]),
-        )
-    }
-
-    #[test]
-    fn top_k_is_accuracy_at_one_and_inclusive_at_the_class_count() {
-        let (pred, y) = three_class_case();
-        let one = top_k_accuracy_score(&pred, &y, 1).unwrap();
-        let acc = accuracy_score(&pred, &y).unwrap();
-        assert!(
-            (one - acc).abs() < 1e-6,
-            "k=1 must BE accuracy: {one} vs {acc}"
-        );
-        assert!((one - 2.0 / 3.0).abs() < 1e-6, "k=1 = {one}");
-        // Row 2's truth is second, so k=2 accepts every row.
-        assert!((top_k_accuracy_score(&pred, &y, 2).unwrap() - 1.0).abs() < 1e-6);
-        // k beyond the class count is clamped, not an error.
-        assert!((top_k_accuracy_score(&pred, &y, 99).unwrap() - 1.0).abs() < 1e-6);
-        // k=0 is meaningless and clamps up to k=1 rather than scoring 0 rows.
-        assert!((top_k_accuracy_score(&pred, &y, 0).unwrap() - one).abs() < 1e-6);
-    }
-
-    fn binary_case(positive_scores: &[f32; 4]) -> (Variable, Variable) {
-        // Class-1 scores: rows 0 and 1 are positive, rows 2 and 3 negative.
-        let mut xs = Vec::new();
-        for s in positive_scores {
-            xs.push(1.0 - s);
-            xs.push(*s);
-        }
-        (
-            var(&xs, &[4, 2]),
-            var(&[0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0], &[4, 2]),
-        )
-    }
-
-    #[test]
-    fn auroc_is_one_perfect_zero_reversed_half_tied() {
-        let perfect = auroc_score(
-            &binary_case(&[0.9, 0.8, 0.2, 0.1]).0,
-            &binary_case(&[0.9, 0.8, 0.2, 0.1]).1,
-        )
-        .unwrap();
-        assert!(
-            (perfect - 1.0).abs() < 1e-6,
-            "perfect separation = {perfect}"
-        );
-        let reversed = auroc_score(
-            &binary_case(&[0.1, 0.2, 0.8, 0.9]).0,
-            &binary_case(&[0.1, 0.2, 0.8, 0.9]).1,
-        )
-        .unwrap();
-        assert!(reversed.abs() < 1e-6, "reversed separation = {reversed}");
-        let tied = auroc_score(
-            &binary_case(&[0.5, 0.5, 0.5, 0.5]).0,
-            &binary_case(&[0.5, 0.5, 0.5, 0.5]).1,
-        )
-        .unwrap();
-        assert!(
-            (tied - 0.5).abs() < 1e-6,
-            "all tied = {tied}, expected a coin flip"
-        );
-    }
-
-    #[test]
-    fn auroc_on_one_class_says_the_exam_cannot_tell() {
-        // Every target row positive: no negative pair exists, so 0.5 (never NaN).
-        let pred = var(&[0.9, 0.8, 0.7, 0.6], &[4, 1]);
-        let y = var(&[1.0, 1.0, 1.0, 1.0], &[4, 1]);
-        let got = auroc_score(&pred, &y).unwrap();
-        assert!((got - 0.5).abs() < 1e-6, "single-class AUROC = {got}");
-        assert!(got.is_finite());
-    }
 }

@@ -1,7 +1,7 @@
 //! The NAME POOLS — the five `Vec<String>` config fields that resolve to typed search choices, read
 //! through ONE interface.
 
-use crate::graph::node::{Activation, CombineOp, StandardizeOp};
+use crate::graph::node::{Activation, CombineOp, NodeBodyGene, StandardizeOp};
 use crate::graph::topology::FeatureSplitPolicy;
 
 use crate::evolution::crossover::CrossoverOp;
@@ -200,6 +200,108 @@ impl SearchPool for StandardizePool {
     }
 }
 
+/// `body_pool` — a hidden node's transform. `Choice = true` means attention; the
+/// head COUNT is a second gene (`heads_pool`), drawn only when this picks attention.
+pub(crate) struct BodyPool;
+
+impl SearchPool for BodyPool {
+    type Choice = bool;
+    const LABEL: &'static str = "body_pool";
+    const ACCEPTED: &'static [&'static str] = &["linear", "dense", "attn", "attention", "mha"];
+
+    fn entries(cfg: &RaceConfig) -> &[String] {
+        &cfg.topology.body_pool
+    }
+    fn default_choices() -> Vec<bool> {
+        // Linear only: attention must be ASKED for, so a run recorded before this pool
+        // existed reproduces its population exactly.
+        vec![false]
+    }
+    fn parse(entry: &str) -> Option<bool> {
+        match entry {
+            "linear" | "dense" | "none" => Some(false),
+            "attn" | "attention" | "mha" => Some(true),
+            _ => None,
+        }
+    }
+    fn wire(choice: &bool) -> String {
+        if *choice { "attn" } else { "linear" }.to_string()
+    }
+}
+
+/// The refusal only the body pool can have: attention sizes its rope table and causal
+/// mask from `seq_len`, so a pool that can draw it on a run without one is a config error
+/// caught BEFORE a single net is built.
+pub(crate) fn body_error(cfg: &RaceConfig) -> Option<String> {
+    if let Some(err) = error::<BodyPool>(cfg) {
+        return Some(err);
+    }
+    let pool = resolve::<BodyPool>(cfg).unwrap_or_default();
+    let has_attn = pool.contains(&true);
+    if has_attn && cfg.topology.options.seq_len.is_none() {
+        return Some(
+            "body_pool \"attn\": attention needs a time axis — set topology seq_len \
+             (`--seq-len`) before putting it in the pool"
+                .to_string(),
+        );
+    }
+    None
+}
+
+/// The width promise an attention-ONLY pool makes: every hidden node attends.
+///
+/// eli5: the width repair turns an ODD width into `Linear` (rope cannot make an even
+/// head slice), which silently breaks that promise. A FRESH run must therefore draw
+/// only even widths. This is checked separately from [`body_error`] because a run
+/// RECORDED before the promise existed may still carry odd widths in its search pool;
+/// refusing those would make every old attn run unresumable. Resume keeps its old
+/// behavior (odd draws fall back to linear); new runs get the refusal.
+pub(crate) fn attn_width_error(cfg: &RaceConfig) -> Option<String> {
+    let pool = resolve::<BodyPool>(cfg).unwrap_or_default();
+    if !(pool.contains(&true) && !pool.contains(&false)) {
+        return None;
+    }
+    let widths = cfg.topology.hidden_dim_pool.clone().unwrap_or(4..=8);
+    let stride = cfg.topology.hidden_dim_stride.max(1);
+    let mut width = *widths.start();
+    while width <= *widths.end() {
+        if width % 2 != 0 {
+            return Some(format!(
+                "body_pool \"attn\" is the only body, but hidden width {width} cannot split \
+                 into an even head slice — every drawn width must be even, or keep \"linear\" \
+                 in the pool"
+            ));
+        }
+        width += stride;
+    }
+    None
+}
+
+/// Draw one body gene for a node of `width` from the run's pools.
+///
+/// eli5: a linear-only pool returns `Linear` WITHOUT touching the rng, so adding this
+/// gene does not shift the draw stream of a run that never asked for attention.
+pub(crate) fn draw_body_gene(
+    cfg: &RaceConfig,
+    width: usize,
+    rng: &mut fastrand::Rng,
+) -> NodeBodyGene {
+    let pool = resolve::<BodyPool>(cfg).unwrap_or_else(|_| vec![false]);
+    if pool.iter().all(|attn| !*attn) {
+        return NodeBodyGene::Linear;
+    }
+    if !pool[rng.usize(..pool.len())] {
+        return NodeBodyGene::Linear;
+    }
+    let heads_pool = if cfg.topology.heads_pool.is_empty() {
+        vec![2, 4]
+    } else {
+        cfg.topology.heads_pool.clone()
+    };
+    let heads = heads_pool[rng.usize(..heads_pool.len())].max(1);
+    NodeBodyGene::Attn { heads }.repaired_for_width(width)
+}
+
 /// `feature_split_pool` — how a NEWBORN's input→hidden mask rows are drawn.
 pub(crate) struct FeatureSplitPool;
 
@@ -244,7 +346,7 @@ impl SearchPool for FeatureSplitPool {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivationPool, CombineOpPool, CrossoverOpsPool, FeatureSplitPool, SearchPool,
+        ActivationPool, BodyPool, CombineOpPool, CrossoverOpsPool, FeatureSplitPool, SearchPool,
         StandardizePool, names, resolve,
     };
     use crate::engine::config::RaceConfig;
@@ -259,6 +361,7 @@ mod tests {
             "combine_op_pool" => &mut cfg.topology.combine_op_pool,
             "standardize_op_pool" => &mut cfg.topology.standardize_op_pool,
             "feature_split_pool" => &mut cfg.topology.feature_split_pool,
+            "body_pool" => &mut cfg.topology.body_pool,
             other => panic!("{other} is a new pool: add it to this match"),
         }
     }
@@ -316,6 +419,7 @@ mod tests {
         contract::<CombineOpPool>();
         contract::<StandardizePool>();
         contract::<FeatureSplitPool>();
+        contract::<BodyPool>();
     }
 
     /// An empty pool is the default, and it draws every operator — the tail splice

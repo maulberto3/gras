@@ -244,6 +244,15 @@ pub struct TopologyConfig {
     pub activation_pool: Vec<String>,
     /// Standardize-op pool (empty ⇒ all known ops).
     pub standardize_op_pool: Vec<String>,
+    /// BODY pool a hidden node's transform is drawn from: `linear` (the historical
+    /// `x·W + b`) and `attn` (multi-head self-attention + rope, `d -> d`).
+    ///
+    /// eli5: empty means `[linear]`, NOT "all" — attention is opt-in, because it needs a
+    /// `seq_len` to size its tables and it changes what a single node can see.
+    pub body_pool: Vec<String>,
+    /// Head-count pool an `attn` draw picks from (empty ⇒ `[2, 4]`). A count the node's
+    /// width cannot split evenly is repaired; an odd width falls back to `linear`.
+    pub heads_pool: Vec<usize>,
     /// Topology template (input/output dims, hidden node ranges, dropout, etc.) shared by every individual in the run.
     pub options: crate::graph::topology::TopologyOptions,
 }
@@ -258,6 +267,8 @@ impl Default for TopologyConfig {
             drift_prob: DEFAULT_TOPOLOGY_DRIFT,
             activation_pool: Vec::new(),
             standardize_op_pool: Vec::new(),
+            body_pool: Vec::new(),
+            heads_pool: Vec::new(),
             options: crate::graph::topology::TopologyOptions::default(),
         }
     }
@@ -604,6 +615,16 @@ pub fn tabular_race_config_builder() -> RaceConfigBuilder {
     RaceConfigBuilder::from_config(RaceConfig::defaults())
 }
 
+/// `NlpRaceConfig::builder()` — the NLP front door. Same defaults as tabular: a
+/// sequence run's identity is its data and its trainer, not a config knob.
+#[doc(hidden)]
+pub fn nlp_race_config_builder() -> RaceConfigBuilder {
+    RaceConfigBuilder::from_config(RaceConfig {
+        mode_specific: super::start::run_spec::ModeConfig::Nlp,
+        ..RaceConfig::defaults()
+    })
+}
+
 /// `RlRaceConfig::builder()` — the RL front door (a free function; an inherent method
 /// the alias would collide with `RaceConfig::builder`).
 #[doc(hidden)]
@@ -650,6 +671,12 @@ impl RaceConfig {
         super::founding::pool::resolve::<super::founding::pool::StandardizePool>(self)
     }
 
+    /// Resolve the body pool — one `bool` per entry, `true` = attention.
+    /// [`RaceConfig::resolved_activation_pool`].
+    pub fn resolved_body_pool(&self) -> Result<Vec<bool>, String> {
+        super::founding::pool::resolve::<super::founding::pool::BodyPool>(self)
+    }
+
     /// Check every NAME-based pool once, before a single net is drawn.
     pub fn validate_search_pools(&self) -> Result<(), String> {
         let errors: Vec<String> = [
@@ -658,6 +685,7 @@ impl RaceConfig {
             super::founding::pool::error::<super::founding::pool::CombineOpPool>(self),
             super::founding::pool::error::<super::founding::pool::StandardizePool>(self),
             super::founding::pool::error::<super::founding::pool::FeatureSplitPool>(self),
+            super::founding::pool::body_error(self),
         ]
         .into_iter()
         .flatten()
@@ -666,6 +694,17 @@ impl RaceConfig {
             Ok(())
         } else {
             Err(errors.join("; "))
+        }
+    }
+
+    /// The FRESH-RUN half of the body pool's promise: an `attn`-only pool must draw
+    /// even widths, or the width repair would silently turn a node dense. Kept out of
+    /// [`Self::validate_search_pools`] on purpose: a recorded run may still hold odd
+    /// widths from before this check, and resume must not be blocked by its own history.
+    pub fn validate_attn_widths(&self) -> Result<(), String> {
+        match super::founding::pool::attn_width_error(self) {
+            Some(err) => Err(err),
+            None => Ok(()),
         }
     }
 }
@@ -718,6 +757,48 @@ mod tests {
         ] {
             assert!(err.contains(needle), "{needle} missing from: {err}");
         }
+    }
+
+    /// An attention-ONLY body pool must not promise attention and then hand back
+    /// `linear`: the width repair would flatten an odd width, so refuse the width.
+    #[test]
+    fn an_attention_only_pool_refuses_an_odd_hidden_width() {
+        let cfg = RaceConfig {
+            topology: crate::engine::config::TopologyConfig {
+                hidden_dim_pool: Some(17..=17),
+                body_pool: vec!["attn".to_string()],
+                options: crate::graph::topology::TopologyOptions {
+                    seq_len: Some(16),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..RaceConfig::defaults()
+        };
+        // A recorded run may still hold these widths; names validate, resume proceeds.
+        assert_eq!(cfg.validate_search_pools(), Ok(()));
+        let err = cfg
+            .validate_attn_widths()
+            .expect_err("17 cannot split into an even head slice");
+        assert!(
+            err.contains("attn") && err.contains("17"),
+            "the refusal must name the pool and the width: {err}"
+        );
+
+        // Even widths are exactly what heads=1 can split, so the promise holds.
+        let ok = RaceConfig {
+            topology: crate::engine::config::TopologyConfig {
+                hidden_dim_pool: Some(16..=16),
+                body_pool: vec!["attn".to_string()],
+                options: crate::graph::topology::TopologyOptions {
+                    seq_len: Some(16),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..RaceConfig::defaults()
+        };
+        assert_eq!(ok.validate_attn_widths(), Ok(()));
     }
 
     /// Pool entries are matched by WHOLE NAME, like `activation_pool` and `combine_op_pool` —

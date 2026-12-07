@@ -145,9 +145,9 @@ pub struct RaceSnapshot {
     pub direction: Direction,
 }
 
-/// Default tolerance for "the best score moved": a reading within `0.01` of the
+/// Default tolerance for "the best score moved": a reading within `0.001` of the
 /// record does not restart the patience window.
-pub const DEFAULT_PLATEAU_EPSILON: f32 = 1e-2;
+pub const DEFAULT_PLATEAU_EPSILON: f32 = 1e-3;
 
 /// Built-in "stop when the score stops moving" criterion.
 ///
@@ -250,6 +250,17 @@ mod tests {
         assert!(!p.observe(&snap(1, 0.81, Direction::Maximize)));
         assert!(!p.observe(&snap(2, 0.81, Direction::Maximize)));
         assert!(p.observe(&snap(3, 0.81, Direction::Maximize)));
+    }
+
+    #[test]
+    fn default_epsilon_counts_a_small_grade_move() {
+        // One accuracy grade is coarser than the old `0.01` default: a real gain
+        // must restart the window rather than let the race time out on it.
+        let mut p = Plateau::new(f32::NEG_INFINITY, 2);
+        assert!(!p.observe(&snap(0, 0.5, Direction::Maximize)));
+        assert!(!p.observe(&snap(1, 0.507_812_5, Direction::Maximize)));
+        assert!(!p.observe(&snap(2, 0.507_812_5, Direction::Maximize)));
+        assert!(p.observe(&snap(3, 0.507_812_5, Direction::Maximize)));
     }
 
     #[test]

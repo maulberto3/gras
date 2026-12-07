@@ -9,6 +9,14 @@ use crate::graph::topology::{Connection, Topology};
 pub(crate) struct AsciiNode {
     /// Stable id (index in `Topology::nodes`).
     pub id: usize,
+    /// Head count when this node's body is attention, `None` for the linear map.
+    /// Rendered as the `A` kind letter instead of `H` — the text diagram's version
+    /// of the mermaid hexagon, so the two bodies never look alike.
+    pub attn_heads: Option<usize>,
+    /// Row width when this node's body is an embedding table, `None` otherwise.
+    /// Rendered as the `E` kind letter and a trailing `emb→d`, the text version of
+    /// the mermaid cylinder.
+    pub embedding_dim: Option<usize>,
     /// Input/Hidden/Output role.
     pub kind: NodeKind,
     /// Input ports.
@@ -34,8 +42,12 @@ pub(crate) fn render_wire_diagram(nodes: &[AsciiNode], connections: &[Connection
         return "(empty graph)".to_string();
     }
 
-    let kind_name = |kind: NodeKind| match kind {
+    // `A` is a hidden node whose body is attention, `H` one whose body is the dense
+    // map — same gene the mermaid diagram draws as a hexagon vs a rectangle.
+    let kind_name = |n: &AsciiNode| match n.kind {
+        NodeKind::Input if n.embedding_dim.is_some() => "E",
         NodeKind::Input => "I",
+        NodeKind::Hidden if n.attn_heads.is_some() => "A",
         NodeKind::Hidden => "H",
         NodeKind::Output => "O",
     };
@@ -52,12 +64,21 @@ pub(crate) fn render_wire_diagram(nodes: &[AsciiNode], connections: &[Connection
                 Some(dim) => format!(
                     "n{} {} {}/{} ->{}",
                     n.id,
-                    kind_name(n.kind),
+                    kind_name(n),
                     in_part,
                     out_part,
                     dim
                 ),
-                None => format!("n{} {} {}/{}", n.id, kind_name(n.kind), in_part, out_part),
+                None => format!("n{} {} {}/{}", n.id, kind_name(n), in_part, out_part),
+            };
+            // Body, then loop, as trailing markers: `n3 A 1w→1i/1o→1w ->64 attn×4 x2`.
+            let label = match n.attn_heads {
+                Some(heads) => format!("{label} attn×{heads}"),
+                None => label,
+            };
+            let label = match n.embedding_dim {
+                Some(dim) => format!("{label} emb→{dim}"),
+                None => label,
             };
             if n.loops {
                 format!("{label} x2")
@@ -463,6 +484,8 @@ mod tests {
     ) -> AsciiNode {
         AsciiNode {
             id,
+            attn_heads: None,
+            embedding_dim: None,
             kind,
             num_inputs,
             num_outputs,

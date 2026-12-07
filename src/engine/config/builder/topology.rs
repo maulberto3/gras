@@ -162,4 +162,101 @@ impl RaceConfigBuilder {
         };
         self
     }
+
+    /// RNG seed the graph's structure is drawn from (`same seed ⇒ same blueprint`).
+    pub fn set_topology_seed(mut self, seed: usize) -> Self {
+        self.cfg.topology.options.topology_seed = seed;
+        self
+    }
+
+    /// Seed the INITIAL WEIGHTS are drawn from when they must differ from the
+    /// structure seed (`None`, the default, reuses [`Self::set_topology_seed`]).
+    pub fn set_topology_weight_seed(mut self, seed: Option<usize>) -> Self {
+        self.cfg.topology.options.weight_seed = seed;
+        self
+    }
+
+    /// The BODY pool a hidden node's transform is drawn from: `linear` (the historical
+    /// dense layer) and `attn` (multi-head self-attention over the time axis).
+    ///
+    /// Empty means `[linear]`, NOT "all" — attention is opt-in because it needs a
+    /// `seq_len` to size its rope table and causal mask. Names are kept as written and
+    /// checked by [`crate::engine::config::RaceConfig::validate_search_pools`], so a
+    /// typo is a refusal with a label rather than a silent fallback.
+    pub fn set_topology_body_pool<I, S>(mut self, pool: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.cfg.topology.body_pool = pool.into_iter().map(|s| s.as_ref().to_string()).collect();
+        self
+    }
+
+    /// Head counts an `attn` draw picks from (empty ⇒ the default pool). A count the
+    /// node's width cannot split evenly is repaired at build; an odd width stays dense.
+    pub fn set_topology_heads_pool<I>(mut self, pool: I) -> Self
+    where
+        I: IntoIterator<Item = usize>,
+    {
+        self.cfg.topology.heads_pool = pool.into_iter().collect();
+        self
+    }
+
+    /// Token length a sequence model's FIXED TABLES are built for: the rope row count
+    /// and the causal mask (`None` on tabular/RL runs).
+    ///
+    /// This is a hard limit, not a hint: a net built for `T` rejects any other token
+    /// length, so set it whenever `body_pool` may draw `attn`.
+    pub fn set_topology_seq_len(mut self, seq_len: usize) -> Self {
+        self.cfg.topology.options.seq_len = Some(seq_len);
+        self
+    }
+
+    /// RECURRENCE: feed each hidden node's pre-activation back through its own layer once
+    /// (`true`, the default), and sweep the whole graph twice when input and output widths
+    /// are equal. `false` is the ordinary single pass.
+    pub fn set_topology_recur(mut self, on: bool) -> Self {
+        self.cfg.topology.options.recur = on;
+        self
+    }
+
+    /// EMBEDDING front-end: the Input node becomes a `[input_dim, dim]` lookup table
+    /// that reads token IDS, so `input_dim` is the vocabulary size.
+    ///
+    /// Leave it unset for the historical one-hot `Linear(V → hidden)` input; a
+    /// dataset must then hold ids (`[n, time]` Int64), not one-hot rows.
+    pub fn set_topology_embedding_dim(mut self, dim: usize) -> Self {
+        self.cfg.topology.options.embedding_dim = Some(dim);
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::config::RaceConfig;
+
+    /// The sequence knobs are settable through the builder, so an example never has to
+    /// reach into the finished `RaceConfig`.
+    #[test]
+    fn the_sequence_knobs_have_a_fluent_path() {
+        let cfg = RaceConfig::builder()
+            .set_topology_seq_len(64)
+            .set_topology_recur(false)
+            .set_topology_body_pool(["linear", "attn"])
+            .set_topology_heads_pool([2, 4])
+            .build();
+
+        assert_eq!(cfg.topology.options.seq_len, Some(64));
+        assert!(!cfg.topology.options.recur);
+        assert_eq!(cfg.topology.body_pool, vec!["linear", "attn"]);
+        assert_eq!(cfg.topology.heads_pool, vec![2, 4]);
+    }
+
+    /// The embedding knob travels on the topology options, so a founder and a
+    /// replay read it from the same place.
+    #[test]
+    fn the_embedding_knob_has_a_fluent_path() {
+        let cfg = RaceConfig::builder().set_topology_embedding_dim(32).build();
+        assert_eq!(cfg.topology.options.embedding_dim, Some(32));
+    }
 }

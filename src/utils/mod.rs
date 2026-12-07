@@ -1,16 +1,29 @@
-//! Utilities — data I/O, graph helpers, scoring, rendering, and the step-race training primitives.
+//! Utilities — the crate's shared helpers, grouped by role.
+//!
+//! * [`data`] — the two dataset shapes the engine reads.
+//! * [`score`] — fitness ranking, metrics and losses.
+//! * [`support`] — seeds, console rendering, errors, float tensors and markdown.
+//!
+//! The rest stay at this level: rendering that only the reporting layer uses
+//! (`ascii`, `mermaid`, `markdown`'s helpers), the graph/weight bridges
+//! (`graph_utils`, `safetensors`) and the training primitives (`race_steps`).
 
 pub mod ascii;
-pub mod cfy;
-pub mod display;
-pub(crate) mod error;
-pub mod fitness;
+pub mod data;
 pub mod graph_utils;
-pub mod markdown;
 pub mod mermaid;
 pub mod race_steps;
 pub mod safetensors;
 pub mod score;
-pub mod seed;
-pub mod tabular_data;
+pub mod support;
 pub mod training;
+
+// The old flat module paths stay as aliases so nothing that names them breaks.
+pub use data::seq as seq_data;
+pub use data::tabular as tabular_data;
+pub use score::fitness;
+pub use support::cfy;
+pub use support::display;
+pub(crate) use support::error;
+pub use support::markdown;
+pub use support::seed;

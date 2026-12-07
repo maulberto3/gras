@@ -50,6 +50,15 @@ jobs:
   build:
     name: Test, build wheel + sdist
     runs-on: ubuntu-latest
+    env:
+      # Compile each rustc invocation once and reuse the object through the GitHub
+      # Actions cache service. `RUSTC_WRAPPER` is job-scoped on purpose: a global
+      # value would leak into any future job that does not install sccache.
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      # Incremental artifacts are tied to one checkout and cannot be cached;
+      # disabling them also keeps sccache from refusing the debug test build.
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
 
@@ -81,6 +90,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.91.0
         with:
           components: rustfmt, clippy
+
+      # A prebuilt sccache (the action caches the binary itself) plus the runner's
+      # cache token; `SCCACHE_GHA_ENABLED` above selects the backend. rust-cache
+      # still restores `~/.cargo` and the dependency `target/`, while sccache
+      # catches individual compilation units when that key misses or changes.
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -196,6 +212,11 @@ jobs:
           /tmp/smoke/bin/python python/tests/test_determinism.py
           /tmp/smoke/bin/python -m pytest python/tests -q
 
+      # Hits/misses and the bytes written, visible even when an earlier step failed.
+      - name: Show sccache stats
+        if: always()
+        run: '"$SCCACHE_PATH" --show-stats'
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -213,6 +234,12 @@ jobs:
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    env:
+      # `cargo publish` re-verifies by compiling the packaged crate; share the
+      # build job's backend and avoid a cold release build.
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
 
@@ -225,6 +252,9 @@ jobs:
           path: dist
 
       - uses: dtolnay/rust-toolchain@1.91.0
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - uses: Swatinem/rust-cache@v2
         with:

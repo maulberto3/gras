@@ -72,21 +72,33 @@ pub fn topology_mermaid(graph: &Topology) -> String {
                 let raw = graph.options.input_dim.unwrap_or(1);
                 let ports = node.num_outputs.max(1);
                 let projected = node_dims.get(node.id).map(|&(_, out)| out).unwrap_or(raw);
-                match feature_split_cell(graph) {
-                    Some(split) => format!(
-                        "n{}[\"in {}<br/>{}p → {}<br/>{}\"]",
-                        node.id, raw, ports, projected, split
-                    ),
-                    None => format!(
-                        "n{}[\"in {}<br/>{}p → {}\"]",
-                        node.id, raw, ports, projected
-                    ),
+                // EMBEDDING front-end: a cylinder (a table is storage, not a box of
+                // arithmetic) and a label that says the input is IDS, so a reader
+                // can tell at a glance it is not the one-hot rectangle.
+                if let Some(dim) = crate::utils::graph_utils::embedding_dim(node) {
+                    format!(
+                        "n{0}[(\"in ids V={1}<br/>emb → {2}<br/>{3}p\")]",
+                        node.id, raw, dim, ports
+                    )
+                } else {
+                    match feature_split_cell(graph) {
+                        Some(split) => format!(
+                            "n{}[\"in {}<br/>{}p → {}<br/>{}\"]",
+                            node.id, raw, ports, projected, split
+                        ),
+                        None => format!(
+                            "n{}[\"in {}<br/>{}p → {}\"]",
+                            node.id, raw, ports, projected
+                        ),
+                    }
                 }
             }
             NodeKind::Hidden => {
                 let dim = node.hidden_dim.unwrap_or(8);
                 // Activation moves OFF the label (per-port ops belong on the wire); the label
-                // keeps the INTERNAL ops in execution order — combine → Linear → std — then width.
+                // keeps the INTERNAL ops in execution order — combine → body → std — then width.
+                // The body is `lin` (the dense map) or `attn×H`: a linear box keeps the plain
+                // rectangle it always had, so an attention-free diagram is unchanged.
                 let combine = node
                     .combine_op
                     .map(|c| c.to_string())
@@ -95,16 +107,24 @@ pub fn topology_mermaid(graph: &Topology) -> String {
                     .standardize
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| "identity".into());
+                let body = crate::utils::graph_utils::body_label(node);
                 // `↻` on the box, the same fact the Nodes table's `Recur` column states.
                 let loop_mark = if looping.contains(&node.id) {
                     " ↻"
                 } else {
                     ""
                 };
-                format!(
-                    "n{}[\"H{} {}→lin→{} {}{loop_mark}\"]",
-                    node.id, node.id, combine, std, dim
-                )
+                let text = format!(
+                    "H{} {}→{}→{} {}{loop_mark}",
+                    node.id, combine, body, std, dim
+                );
+                if body == "lin" {
+                    format!("n{}[\"{}\"]", node.id, text)
+                } else {
+                    // A HEXAGON for an attention body: shape is the channel a reader sees
+                    // before reading any label, so the two bodies never look alike.
+                    format!("n{}{{{{\"{}\"}}}}", node.id, text)
+                }
             }
             NodeKind::Output => {
                 // Same ordered shape, prefixed `out`; the readout's activation is
@@ -118,9 +138,10 @@ pub fn topology_mermaid(graph: &Topology) -> String {
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| "identity".into());
                 format!(
-                    "n{}[\"out {}→lin→{} {}\"]",
+                    "n{}[\"out {}→{}→{} {}\"]",
                     node.id,
                     combine,
+                    crate::utils::graph_utils::body_label(node),
                     std,
                     graph.options.output_dim.unwrap_or(1)
                 )

@@ -68,6 +68,8 @@ fn tiny_topology(seed: usize) -> Topology {
             recur: false,
             feature_split: None,
             weight_seed: None,
+            seq_len: None,
+            embedding_dim: None,
         }),
     );
     topo.nodes.push(Node::new_input(0, 2));
@@ -1316,6 +1318,37 @@ fn a_child_is_as_old_as_its_lineage() {
 }
 
 #[test]
+fn a_random_child_draws_the_runs_body_gene() {
+    // Regression: the immigrant path used to draw width/activation/combine/
+    // standardize but never the body, so every `random@N` child stayed Linear
+    // even under `--body-pool attn`.
+    let dir = std::env::temp_dir().join("race_child_body_gene");
+    let mut engine = seed_two_parents(&dir, 33);
+    engine.config.topology.body_pool = vec!["attn".to_string()];
+    engine.config.topology.heads_pool = vec![2];
+    engine.config.topology.hidden_dim_pool = Some(4..=4);
+    engine.config.topology.hidden_dim_stride = 1;
+    engine.config.topology.options.seq_len = Some(4);
+
+    let child = engine.random_child(7, 0).unwrap();
+    let topo = child.state.topology().unwrap();
+    let hidden: Vec<_> = topo
+        .nodes
+        .iter()
+        .filter(|n| n.kind == crate::graph::node::NodeKind::Hidden)
+        .collect();
+    assert!(!hidden.is_empty(), "the draw produced no hidden nodes");
+    for node in hidden {
+        assert_eq!(
+            node.body,
+            crate::graph::node::NodeBodyGene::Attn { heads: 2 },
+            "the immigrant body must come from the run's pool"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_immigrant_path_never_carries_the_mut_suffix() {
     // The mutation roll belongs to the CROSSOVER branch only: the exploit path may
     // get a perturbation; the immigrant path never carries the '+mut' suffix.
@@ -1352,6 +1385,8 @@ fn flat_topology(seed: usize) -> Topology {
             recur: false,
             feature_split: None,
             weight_seed: None,
+            seq_len: None,
+            embedding_dim: None,
         }),
     );
     topo.nodes.push(Node::new_input(0, 2));
@@ -5827,4 +5862,71 @@ fn semantic_and_genotype_rows_name_every_unreported_knob() {
     let mut seeded = RaceConfig::default();
     seeded.topology.options.recur = false;
     assert_eq!(row(&genotype_rows(&seeded), "recur"), "off (initial gene)");
+}
+
+/// The manifest reads topic by topic: the rows arrive from three producers, so
+/// the order is DECLARED, and a subject's knobs must not straddle the card.
+#[test]
+fn manifest_rows_read_in_topic_order() {
+    fn r(key: &str) -> (String, String) {
+        (key.to_string(), "v".to_string())
+    }
+    let keys =
+        |rows: Vec<(String, String)>| -> Vec<String> { rows.into_iter().map(|(k, _)| k).collect() };
+
+    // A duplicate would make the second entry dead (`position` finds the first).
+    let mut names = MANIFEST_ORDER.to_vec();
+    names.sort();
+    names.dedup();
+    assert_eq!(
+        names.len(),
+        MANIFEST_ORDER.len(),
+        "MANIFEST_ORDER repeats a key"
+    );
+
+    // The scrambled shape `run()` builds: identity rows, then the gates loop's rows,
+    // then `semantic_rows` — exactly what used to put crossover knobs top and bottom.
+    let built = vec![
+        r("run_id"),
+        r("crossover_turnover"),
+        r("train_ticket"),
+        r("build"),
+        r("crossover_cull_policy"),
+        r("mutation_cull_policy"),
+        r("crossover_fitter_base"),
+        r("crossover_selection"),
+        r("champion_count"),
+        r("crossover_probation_steps"),
+        r("seed"),
+    ];
+    assert_eq!(
+        keys(in_reading_order(built.clone())),
+        vec![
+            "run_id",
+            "seed",
+            "build",
+            "train_ticket",
+            "crossover_turnover",
+            "crossover_selection",
+            "crossover_cull_policy",
+            "crossover_probation_steps",
+            "crossover_fitter_base",
+            "mutation_cull_policy",
+            "champion_count",
+        ],
+        "one topic per block: nothing named crossover may sit apart from the rest"
+    );
+
+    // Ordering moves rows; it never invents, drops or renames one.
+    let mut before = keys(built.clone());
+    let mut after = keys(in_reading_order(built));
+    before.sort();
+    after.sort();
+    assert_eq!(before, after);
+
+    // A key the declared order does not name keeps its build position, after the named rows.
+    assert_eq!(
+        keys(in_reading_order(vec![r("zzz"), r("run_id"), r("aaa")])),
+        vec!["run_id", "zzz", "aaa"]
+    );
 }

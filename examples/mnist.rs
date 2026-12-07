@@ -98,7 +98,8 @@ fn dataset_widths(data_dir: &Path, synthetic: bool) -> (usize, usize) {
 
 // ═══ SECTION 2 — THE TRAINER (one `TabularStep` impl) ═══════════════════
 
-/// One train batch + one eval batch per step, Adam, label-smoothed cross-entropy.
+/// One train batch + one eval batch per step, label-smoothed cross-entropy; the update
+/// rule is `--optimizer` (Adam by default), so nothing here names one.
 const LEARNING_RATE: f32 = 1e-3;
 /// Gradient-norm clip before the optimizer step; 0 disables it.
 const GRAD_CLIP: f32 = 2.0;
@@ -116,6 +117,8 @@ const JITTER_SCALE: f32 = 0.3;
 struct MnistTrainer {
     loss_fn: gras::trainer::BoxedLossFn,
     learning_rate: f32,
+    /// Which update rule every net's optimizer is built as (`--optimizer`).
+    optimizer: gras::trainer::OptimizerKind,
     grad_clip: f32,
     train_batch: usize,
     eval_batch: usize,
@@ -127,12 +130,13 @@ struct MnistTrainer {
 }
 
 impl MnistTrainer {
-    fn new(smoothing: f32, challenge_prob: f32) -> Self {
+    fn new(smoothing: f32, challenge_prob: f32, optimizer: gras::trainer::OptimizerKind) -> Self {
         Self {
             loss_fn: Box::new(move |pred: &Variable, y: &Variable| {
                 score::label_smoothing_cross_entropy_loss(pred, y, smoothing)
             }),
             learning_rate: LEARNING_RATE,
+            optimizer,
             grad_clip: GRAD_CLIP,
             train_batch: BATCH_SIZE,
             eval_batch: EVAL_BATCH_SIZE,
@@ -145,19 +149,17 @@ impl MnistTrainer {
 
 impl TabularStep for MnistTrainer {
     // REQUIRED: the optimizer built for every net at birth (and on resume
-    // rebuilds); its state (Adam moments) carries across steps.
+    // rebuilds); its state (moments or a single accumulator, by kind) carries
+    // across steps and rides the checkpoint when `--save-optim` is on.
     fn make_optimizer(&self, net: &Network) -> Box<dyn Optimizer> {
-        Box::new(gras::flodl::nn::Adam::new(
-            &net.parameters(),
-            self.learning_rate as f64,
-        ))
+        self.optimizer.make(net, self.learning_rate)
     }
 
     /// OPTIONAL: recorded in `engine.json` under `"trainer"`, verbatim.
     fn describe(&self) -> Option<serde_json::Value> {
         Some(serde_json::json!({
             "trainer": "mnist-handrolled",
-            "optimizer": "adam",
+            "optimizer": self.optimizer.label(),
             "loss": format!("label_smoothing_ce_{}", self.smoothing),
             "learning_rate": self.learning_rate,
             "grad_clip": self.grad_clip,
@@ -330,7 +332,7 @@ struct Cli {
     )]
     stop_accuracy: f32,
 
-    /// Clocks the best score may sit still (no gain over 0.01) before the race stops — no bar of
+    /// Clocks the best score may sit still (no gain over 0.001) before the race stops — no bar of
     /// its own, so it also fires below the bar above; `0` = no-change stop off.
     #[arg(long, value_name = "N", default_value_t = 40, help_heading = "Stop")]
     stop_patience: usize,
@@ -350,6 +352,10 @@ struct Cli {
     /// Every engine knob shared with the other example (`examples/common/mod.rs`).
     #[command(flatten)]
     engine: EngineArgs,
+
+    /// The trainer-side knobs both examples agree on (`--optimizer`).
+    #[command(flatten)]
+    train: common::TrainerArgs,
 
     /// Candidates one mutation may spend clearing the floor; the most novel refusal is taken anyway.
     #[arg(long, value_name = "N", default_value_t = 5, help_heading = "Mutation")]
@@ -494,7 +500,7 @@ fn main() {
 
     // STEP B — fitness: the reported accuracy IS the ranking input, maximized.
     let fitness = Fitness::new(score::accuracy_score, Direction::Maximize, "accuracy");
-    let trainer = MnistTrainer::new(LABEL_SMOOTHING, cli.challenge_prob);
+    let trainer = MnistTrainer::new(LABEL_SMOOTHING, cli.challenge_prob, cli.train.kind());
 
     // Informative metric: mean top-1/runner-up logit gap — one extra history.csv column.
     // Unused while `.set_run_metrics` is commented out below; uncomment both for the column.

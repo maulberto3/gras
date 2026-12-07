@@ -117,6 +117,53 @@ const GENE_SALT_COMBINE: u64 = 0x0AC7_0000_0000_0002;
 const GENE_SALT_STANDARDIZE: u64 = 0x0AC7_0000_0000_0003;
 const GENE_SALT_PORT: u64 = 0x0AC7_0000_0000_0004;
 const GENE_SALT_DROPOUT: u64 = 0x0AC7_0000_0000_0005;
+const GENE_SALT_BODY: u64 = 0x0AC7_0000_0000_0006;
+
+/// BODY drift: redraw a hidden node's transform, and with attention its head count.
+///
+/// eli5: the body is the one gene that changes what a node can SEE, so it drifts on
+/// the same coin as the rest. A drifted width may leave a head count the width can
+/// no longer split, so every node is repaired first — always, even with drift off.
+pub(crate) fn drift_body_genes(
+    topo: &mut crate::graph::topology::Topology,
+    prob: f32,
+    body_pool: &[bool],
+    heads_pool: &[usize],
+    run_seed: u64,
+    clock: usize,
+    child_idx: usize,
+) {
+    use crate::graph::node::{NodeBodyGene, NodeKind};
+    // REPAIR, not a draw: a width the gene can no longer split becomes a legal one.
+    for node in topo.nodes.iter_mut() {
+        node.body = node.body.repaired_for_width(node.hidden_dim.unwrap_or(0));
+    }
+    if !(prob > 0.0) || body_pool.iter().all(|attn| !*attn) {
+        return;
+    }
+    let p = prob.min(1.0);
+    let mut rng = fastrand::Rng::with_seed(derive_seed(
+        run_seed ^ GENE_SALT_BODY,
+        clock * 1024 + child_idx,
+    ));
+    let default_heads = [2usize, 4];
+    let heads_pool = if heads_pool.is_empty() {
+        &default_heads[..]
+    } else {
+        heads_pool
+    };
+    for node in topo.nodes.iter_mut() {
+        if node.kind != NodeKind::Hidden || rng.f32() >= p {
+            continue;
+        }
+        node.body = if !body_pool[rng.usize(..body_pool.len())] {
+            NodeBodyGene::Linear
+        } else {
+            let heads = heads_pool[rng.usize(..heads_pool.len())].max(1);
+            NodeBodyGene::Attn { heads }.repaired_for_width(node.hidden_dim.unwrap_or(0))
+        };
+    }
+}
 const GENE_SALT_RECUR: u64 = 0x0AC7_0000_0000_0008;
 const GENE_SALT_REACH: u64 = 0x0AC7_0000_0000_0006;
 const GENE_SALT_WIDTH: u64 = 0x0AC7_0000_0000_0007;
@@ -521,6 +568,9 @@ pub(crate) fn same_gene(
         && a.activation == b.activation
         && a.combine_op == b.combine_op
         && a.standardize == b.standardize
+        // The BODY is a gene too: a linear donor's weights are not an attention block's,
+        // even when the widths match, so a body drift must fall back to a fresh init.
+        && a.body == b.body
 }
 
 /// Pair a freshly built child's nodes with its donors by PROVENANCE: `moved[i]` is the operator's
@@ -994,6 +1044,20 @@ impl CoreEngine {
                 clock,
                 child_idx,
             );
+            // The body rides the same coin, and a width drift above may just have
+            // invalidated its head count — this call repairs before it draws.
+            drift_body_genes(
+                &mut child_topo,
+                self.config.topology.drift_prob,
+                &self
+                    .config
+                    .resolved_body_pool()
+                    .unwrap_or_else(|_| vec![false]),
+                &self.config.topology.heads_pool,
+                self.header.run_seed,
+                clock,
+                child_idx,
+            );
         }
         // Masks land AFTER the drift: the row count follows the Input port count, and the wiring
         // gene may just have changed it.
@@ -1040,8 +1104,13 @@ impl CoreEngine {
         opts.output_dim = Some(self.header.output_dim);
         // Immigrants draw their split from the same pool the founders did,
         // population keeps every policy reachable, not just the ones it started
-        opts.feature_split =
-            crate::engine::founding::population::draw_feature_split(&self.config, &mut rng);
+        // eli5: an embedding Input node reads ids — there are no one-hot columns
+        // to split, so the immigrant records NO split instead of an unbuildable one.
+        opts.feature_split = if opts.embedding_dim.is_some() {
+            None
+        } else {
+            crate::engine::founding::population::draw_feature_split(&self.config, &mut rng)
+        };
         // The topology's internal rng must also derive from the run seed,
         // random child with the same n_hidden is structurally identical.
         let topo_seed = derive_seed(self.header.run_seed, clock * 1024 + child_idx) as usize;
@@ -1078,6 +1147,14 @@ impl CoreEngine {
                 node.activation = activation[rng.usize(0..activation.len())];
                 node.combine_op = Some(combine[rng.usize(0..combine.len())]);
                 node.standardize = Some(standardize[rng.usize(0..standardize.len())]);
+                // BODY gene, drawn AFTER the width it must fit (attention's head
+                // split depends on it). `draw_body_gene` consumes no rng for a
+                // linear-only pool, so every pre-attention run still replays.
+                node.body = crate::engine::founding::pool::draw_body_gene(
+                    &self.config,
+                    node.hidden_dim.unwrap_or(0),
+                    &mut rng,
+                );
             }
         }
         graph.refresh_labels();

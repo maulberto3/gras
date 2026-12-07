@@ -249,7 +249,7 @@ impl CoreEngine {
     /// data, derives the run dir, resolves a seed and writes the self-contained header.
     pub fn from_spec(spec: crate::engine::start::run_spec::RunSpec) -> Result<Self> {
         use crate::engine::start::run_spec::RunSpec as RS;
-        let (config, fitness, trainer, seed, run_dir, tabular_data_dir) = match spec {
+        let (config, fitness, trainer, seed, run_dir, tabular_data_dir, derived_mode) = match spec {
             RS::Tabular(s) => (
                 s.config,
                 s.fitness,
@@ -257,6 +257,18 @@ impl CoreEngine {
                 s.seed,
                 s.run_dir,
                 Some(s.data_dir),
+                crate::engine::config::RunMode::Tabular,
+            ),
+            // NLP is the SAME dataset path as tabular — the difference is what a sample
+            // looks like, which the dataset itself declares (rank-3, ids targets).
+            RS::Nlp(s) => (
+                s.config,
+                s.fitness,
+                crate::trainer::AnyTrainer::Tabular(s.trainer),
+                s.seed,
+                s.run_dir,
+                Some(s.data_dir),
+                crate::engine::config::RunMode::Nlp,
             ),
             RS::RL(s) => (
                 s.config,
@@ -265,14 +277,15 @@ impl CoreEngine {
                 s.seed,
                 s.run_dir,
                 None,
+                crate::engine::config::RunMode::Rl,
             ),
         };
         // The spec variant DECIDES the mode; the config's `mode` field is DERIVED
         // `set_run_mode` setter was deleted — disagreement is now unrepresentable).
-        let derived_mode = if tabular_data_dir.is_some() {
-            crate::engine::config::RunMode::Tabular
-        } else {
-            crate::engine::config::RunMode::Rl
+        let mode_label = match derived_mode {
+            crate::engine::config::RunMode::Nlp => "nlp",
+            crate::engine::config::RunMode::Rl => "rl",
+            _ => "tabular",
         };
         let mut config = config;
         config.mode = derived_mode;
@@ -280,6 +293,11 @@ impl CoreEngine {
         // `empty ⇒ all` fallback cannot tell a typo from an empty pool, and a typo that widens
         config
             .validate_search_pools()
+            .map_err(|e| crate::utils::error::EngineError::InvalidOptions(e))?;
+        // A FRESH run is the only place the attn-only width promise is enforced:
+        // resume keeps the widths its record already drew (see `validate_attn_widths`).
+        config
+            .validate_attn_widths()
             .map_err(|e| crate::utils::error::EngineError::InvalidOptions(e))?;
         // RL mode REQUIRES a reported fitness: there is no dataset, so a (pred, target)
         // scorer has nothing to score. Fail before the run starts, not three steps
@@ -316,9 +334,23 @@ impl CoreEngine {
         let mut topology_options = config.topology.options;
         let mut topology_errors: Vec<String> = Vec::new();
         if let Some(dataset) = &dataset {
-            let inferred_input_dim = dataset.inputs.shape()[1] as usize;
-            let inferred_output_dim = dataset.targets.shape()[1] as usize;
-            if let Some(user_in) = topology_options.input_dim {
+            // eli5: the width of a sample is its LAST axis, so `[n, features]` and
+            // `[n, time, features]` both answer the same question.
+            let inferred_input_dim = dataset.dims().0;
+            let targets_are_ids = dataset.targets_are_ids();
+            let inputs_are_ids = dataset.inputs_are_ids();
+            let inferred_output_dim = dataset.dims().1;
+            if inputs_are_ids {
+                // eli5: an id input's last axis is TIME, not the vocabulary — the
+                // tensor cannot say how many tokens exist, so the width must come
+                // from config (the same rule id targets already follow).
+                if topology_options.input_dim.is_none() {
+                    topology_errors.push(format!(
+                        "data_dir inputs are token ids ({:?}) — set set_topology_input_dim(vocab_size), because ids cannot say how many tokens there are",
+                        dataset.inputs.shape()
+                    ));
+                }
+            } else if let Some(user_in) = topology_options.input_dim {
                 if user_in != inferred_input_dim {
                     topology_errors.push(format!(
                         "config.topology.options.input_dim = {user_in} but data_dir has {inferred_input_dim} features — set to None to infer, or fix either side"
@@ -327,7 +359,17 @@ impl CoreEngine {
             } else {
                 topology_options.input_dim = Some(inferred_input_dim);
             }
-            if let Some(user_out) = topology_options.output_dim {
+            if targets_are_ids {
+                // eli5: an Int64 target row is a class ID, so the tensor says
+                // WHICH class and never HOW MANY classes exist. Guessing `V`
+                // from it would build a 64-wide head for a 65-character vocab.
+                if topology_options.output_dim.is_none() {
+                    topology_errors.push(format!(
+                        "data_dir targets are class ids ({:?}) — set set_topology_output_dim(vocab_size), because ids cannot say how many classes there are",
+                        dataset.targets.shape()
+                    ));
+                }
+            } else if let Some(user_out) = topology_options.output_dim {
                 if user_out != inferred_output_dim {
                     topology_errors.push(format!(
                         "config.topology.options.output_dim = {user_out} but data_dir has {inferred_output_dim} target columns — set to None to infer, or fix either side"
@@ -376,7 +418,20 @@ impl CoreEngine {
         let exam = roles.as_mut().and_then(|r| r.exam.take());
 
         let (header_input_dim, header_output_dim) = match &dataset {
-            Some(d) => (d.inputs.shape()[1] as usize, d.targets.shape()[1] as usize),
+            // eli5: same last-axis rule, and ids targets fall back to the width
+            // config just validated, so `engine.json` records the real vocab size.
+            Some(d) => (
+                if d.inputs_are_ids() {
+                    topology_options.input_dim.unwrap_or(0)
+                } else {
+                    d.dims().0
+                },
+                if d.targets_are_ids() {
+                    topology_options.output_dim.unwrap_or(0)
+                } else {
+                    d.dims().1
+                },
+            ),
             None => (
                 topology_options.input_dim.unwrap_or(0),
                 topology_options.output_dim.unwrap_or(0),
@@ -387,14 +442,7 @@ impl CoreEngine {
                 run_id: run_id.clone(),
                 // One-argument resume reads this back (`TabularEngine::resume_from`).
                 data_dir: tabular_data_dir.as_ref().map(|p| p.display().to_string()),
-                engine_mode: Some(
-                    if tabular_data_dir.is_some() {
-                        "tabular"
-                    } else {
-                        "rl"
-                    }
-                    .to_string(),
-                ),
+                engine_mode: Some(mode_label.to_string()),
                 run_seed,
                 fitness_label: FitnessLabel(fitness.label().to_string()),
                 fitness_direction: fitness.direction(),
@@ -406,6 +454,8 @@ impl CoreEngine {
                 combine_op_pool: config.topology.combine_op_pool.clone(),
                 activation_pool: config.topology.activation_pool.clone(),
                 standardize_op_pool: config.topology.standardize_op_pool.clone(),
+                body_pool: config.topology.body_pool.clone(),
+                heads_pool: config.topology.heads_pool.clone(),
                 informative_metrics: metrics.clone(),
                 max_steps: config.stop.max_steps,
                 // Legacy key, EVAL share (see `DEFAULT_EVAL_SHARE`):
@@ -970,6 +1020,10 @@ impl CoreEngine {
             // `engine.json`: the split, recovery, breeding gates, ranking terms, stop
             // conditions, artifacts and inheritance.
             manifest.extend(semantic_rows(&self.config));
+            // Emit in READING order, not construction order: these rows arrive from three
+            // producers (the identity vec, the gates loop, `semantic_rows`), and a topic's
+            // knobs must not end up split between the top and the bottom of the card.
+            let manifest = in_reading_order(manifest);
             crate::utils::cfy::emit(&crate::utils::cfy::card(
                 "Run manifest",
                 &crate::utils::cfy::kv(&manifest),
@@ -1066,6 +1120,20 @@ impl CoreEngine {
             search_rows.extend(genotype_rows(&self.config));
             let search = crate::utils::cfy::kv(&search_rows);
             crate::utils::cfy::emit(&crate::utils::cfy::card("Search space", &search, None));
+
+            // ── Resolved: what those knobs actually BECOME ─────────────────
+            // eli5: the card above lists what a founder MAY draw; this one says what
+            // the run WILL do once aliases are read and defaults filled in. The two
+            // differ exactly where a run is easy to misread — `attn` in the pool but
+            // no time axis (attention impossible), an empty heads pool (the default),
+            // or a pool spelled `mha`/`dense`. Printed beside the pools, not only in
+            // the config file, so the numbers a reader audits are the resolved ones.
+            let resolved = crate::engine::reporting::resolved::resolved_rows(&self.config);
+            crate::utils::cfy::emit(&crate::utils::cfy::card(
+                "Resolved",
+                &crate::utils::cfy::kv(&resolved),
+                Some("what the pools above actually mean"),
+            ));
 
             // The trainer's own self-description: the only visible record of trainer-side
             // knobs (challenge trigger, schedules, clipping), which left with the trainer.
@@ -1657,6 +1725,8 @@ impl CoreEngine {
         config.topology.combine_op_pool = header.combine_op_pool.clone();
         config.topology.activation_pool = header.activation_pool.clone();
         config.topology.standardize_op_pool = header.standardize_op_pool.clone();
+        config.topology.body_pool = header.body_pool.clone();
+        config.topology.heads_pool = header.heads_pool.clone();
         // The metric set comes from the RECORD: a resume that drops a metric appends
         // `history.csv` rows one column short of its own header.
         config.ranking.metrics = header
@@ -1913,6 +1983,86 @@ fn diff_json(path: &str, a: &serde_json::Value, b: &serde_json::Value, out: &mut
 /// `on` / `off`, the manifest's spelling for a boolean knob.
 fn on_off(v: bool) -> &'static str {
     if v { "on" } else { "off" }
+}
+
+/// The manifest's reading order, topic by topic: identity → run shape → ranking →
+/// lottery → crossover → mutation → population → topology → stops → artifacts.
+///
+/// Rows are BUILT in three separate places (the identity vec, the gates loop, and
+/// [`semantic_rows`]); this list is what keeps one subject together on the card —
+/// `crossover_turnover` and `crossover_cull_policy` are one topic and must sit
+/// beside each other, not ten rows apart. A name this list does not carry keeps
+/// its construction position AFTER the named rows, so a new row can be added
+/// without touching the order and is never silently dropped.
+const MANIFEST_ORDER: &[&str] = &[
+    // identity — what run this is
+    "run_id",
+    "run_name",
+    "seed",
+    "pid",
+    "mode",
+    "build",
+    // run shape — how long it runs and how rows are split
+    "pop_size",
+    "max_steps",
+    "checkpoint_every",
+    "eval_share",
+    // ranking — what the score IS
+    "fitness",
+    "mean_type",
+    "smoothing_window (K)",
+    "policy_scoped_fitness",
+    "selection metrics",
+    "informative metrics",
+    // the training lottery — what gets to train
+    "train_merit_learn_only",
+    "train_merit_p_min (p_min)",
+    "train_merit_p_max (p_max)",
+    "train_ticket",
+    "lottery tilt",
+    "recovery",
+    // crossover — one topic, five rows, adjacent
+    "crossover_turnover",
+    "crossover_selection",
+    "crossover_cull_policy",
+    "crossover_probation_steps",
+    "crossover_fitter_base",
+    // mutation — the same, for the immigrant roll
+    "mutate_turnover",
+    "mutation_cull_policy",
+    "probation_steps",
+    "mutation_novelty",
+    // population — seats, saves, the opening shield
+    "champion_count",
+    "champion_save",
+    "init_probation_steps",
+    // topology and tensor shape
+    "feature_split_pool",
+    "topology drift",
+    "input_dim",
+    "output_dim",
+    "batch_size",
+    "dropout",
+    // stops
+    "plateau stop",
+    "custom stop",
+    // what lands on disk
+    "artifacts",
+    "inheritance",
+];
+
+/// Stable-sort manifest rows into [`MANIFEST_ORDER`]: named rows first in the declared
+/// order, unnamed rows after them in the order they were built.
+fn in_reading_order(rows: Vec<(String, String)>) -> Vec<(String, String)> {
+    let rank = |key: &str| {
+        MANIFEST_ORDER
+            .iter()
+            .position(|name| *name == key)
+            .unwrap_or(usize::MAX)
+    };
+    let mut rows = rows;
+    rows.sort_by_key(|(key, _)| rank(key));
+    rows
 }
 
 /// Run-level rows the identity block does not carry but which change what a run

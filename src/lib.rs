@@ -34,9 +34,9 @@ pub use utils::tabular_data;
 
 // ── engine — the step-race loop ──────────────────────────────────────
 pub use engine::{
-    RLSpec, RaceConfig, RaceSnapshot, RlEngine, RlRaceConfig, RunMode, RunSpec, StopReason,
-    TabularEngine, TabularRaceConfig, TabularSpec, rl_race_config_builder,
-    tabular_race_config_builder,
+    NlpEngine, NlpSpec, RLSpec, RaceConfig, RaceSnapshot, RlEngine, RlRaceConfig, RunMode, RunSpec,
+    StopReason, TabularEngine, TabularRaceConfig, TabularSpec, nlp_race_config_builder,
+    rl_race_config_builder, tabular_race_config_builder,
 };
 // Scoring vocabulary lives in `utils`, not `engine`: a training scheme must be
 // able to rank/report without importing the engine.
@@ -57,8 +57,8 @@ pub use trainer::stream::{BatchStream, PoolSplit};
 // The library ships the CONTRACT (`TabularStep`/`RlStep`) *and* one reference tabular scheme
 // (`TabularTrainer`): the classic recipe every consumer used to copy.
 pub use trainer::{
-    AnyTrainer, Env, LossFn, RlContext, RlStep, RlStepMeta, RunData, StepEnv, StepReport,
-    StreamShape, TabularContext, TabularStep, TabularTrainer,
+    AnyTrainer, Env, LossFn, NlpTrainer, RlContext, RlStep, RlStepMeta, RunData, StepEnv,
+    StepReport, StreamShape, TabularContext, TabularStep, TabularTrainer,
 };
 
 // The name→recipe tables: which LOSS trains, which FITNESS ranks, which METRIC
@@ -75,11 +75,19 @@ pub use utils::tabular_data::{
     save_dataset_as, save_tensor,
 };
 
+// ── sequence data (char vocabulary + cached token windows) ──────────
+pub use utils::seq_data::{
+    InputForm, SeqCache, Vocab, WindowSpec, build_or_load as build_or_load_seq_cache,
+    build_or_load_with as build_or_load_seq_cache_with, cache_key, generate_text, load_cache,
+    load_tokens, windows as token_windows, windows_with as token_windows_with,
+};
+
 // ── scoring helpers ──────────────────────────────────────────────────
 pub use utils::score::{
     accuracy_score, argmax_classes, cross_entropy_onehot, cross_entropy_onehot_loss, f1_from_vecs,
     f1_score, l1_loss_score, label_smoothing_cross_entropy_loss, mse_loss_score,
-    precision_from_vecs, precision_score, r2_score, rmse_score,
+    next_token_accuracy, next_token_nll, next_token_nll_loss, precision_from_vecs, precision_score,
+    r2_score, rmse_score,
 };
 
 // ── step primitives ──────────────────────────────────────────────────
@@ -103,18 +111,20 @@ pub mod prelude {
     // Engine config + entry points.
     pub use crate::engine::config::{
         CrossCullPolicy, LogLevel, MutationCullPolicy, RaceConfig, RaceConfigBuilder, RaceSnapshot,
-        RlRaceConfig, RunMode, StopReason, TabularRaceConfig, rl_race_config_builder,
-        tabular_race_config_builder,
+        RlRaceConfig, RunMode, StopReason, TabularRaceConfig, nlp_race_config_builder,
+        rl_race_config_builder, tabular_race_config_builder,
     };
     // Scoring vocabulary is `utils`-resident: shared with any training scheme.
-    pub use crate::engine::{RLSpec, RlEngine, RunSpec, TabularEngine, TabularSpec};
+    pub use crate::engine::{
+        NlpEngine, NlpSpec, RLSpec, RlEngine, RunSpec, TabularEngine, TabularSpec,
+    };
     pub use crate::utils::fitness::{Direction, Fitness, FitnessLabel, Metric};
 
     // Trainer contracts + report types.
     pub use crate::trainer::{
         AnyTrainer, BoxedLossFn, ChallengeDecay, ChallengePolicy, Env, ForcedAction, Loss, LossFn,
-        ObsMemory, Reinforce, RlContext, RlStep, RlStepMeta, RlStepReport, RunData, Signal,
-        StepEnv, StepReport, StreamShape, TabularContext, TabularStep, TabularStepReport,
+        NlpTrainer, ObsMemory, Reinforce, RlContext, RlStep, RlStepMeta, RlStepReport, RunData,
+        Signal, StepEnv, StepReport, StreamShape, TabularContext, TabularStep, TabularStepReport,
         TabularTrainer, TargetKind, challenge_fires, effective_challenge_prob, episode_start_seed,
         fitness_for, forced_action, least_action, metric_for, metrics_for,
     };

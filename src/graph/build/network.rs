@@ -6,12 +6,9 @@ use flodl::nn::{Linear, Module, Parameter};
 use flodl::{DType, Device, Tensor, Variable};
 use tracing::debug;
 
-use crate::utils::error::NetworkError;
-
-use crate::graph::inventory::{LayerInventory, PieceKind};
 use crate::graph::node::Node;
-use crate::graph::topology::{CombineOp, Connection, Port, Topology};
-use crate::utils::graph_utils::build_node_sources;
+use crate::graph::op::NodeBody;
+use crate::graph::topology::{CombineOp, Connection, Port};
 
 // ── NetworkOptions — execution knobs ──────────────────────────────────────
 
@@ -81,7 +78,7 @@ pub struct Network {
     /// Hidden width.
     pub hidden_dim: usize,
     /// One linear layer per node, indexed by node id.
-    pub layers: Vec<Linear>,
+    pub layers: Vec<NodeBody>,
     pub(crate) connections: Vec<Connection>,
     /// Node metadata cloned from blueprint. Frozen after build.
     pub nodes: Vec<Node>,
@@ -113,20 +110,24 @@ pub struct Network {
     pub(crate) recur_nodes: Vec<bool>,
 }
 
-/// Intermediate build state from `prepare_build`: the seeded RNG plus
-/// wiring table (per-node, per-port source) and per-node dims.
-struct BuildPlan {
-    rng: Option<fastrand::Rng>,
-    node_sources: Vec<Vec<Option<crate::graph::topology::Port>>>,
-    node_dims: Vec<(usize, usize)>,
-}
-
 impl Network {
-    /// Compile at `f32` — the default the tests and tools use. The engine itself
-    /// goes through [`Self::build_with_dtype`] with the run's precision, so no
-    /// build site has to remember the default.
-    pub fn build(graph: &Topology, device: Device) -> flodl::tensor::Result<Self> {
-        Self::build_with_dtype(graph, device, DType::Float32)
+    /// True when the Input node is a lookup table, i.e. the net reads token IDS.
+    ///
+    /// eli5: every caller that feeds the net has to know whether the input is a
+    /// `[batch, time, vocab]` one-hot or a `[batch, time]` id batch — this is the
+    /// one place that answers it.
+    pub fn input_is_embedding(&self) -> bool {
+        self.layers
+            .first()
+            .map(|body| body.as_embedding().is_some())
+            .unwrap_or(false)
+    }
+
+    /// The vocabulary the Input node's table has, when it is one.
+    pub fn input_vocab(&self) -> Option<usize> {
+        self.layers
+            .first()
+            .and_then(|body| body.as_embedding().map(|e| e.vocab))
     }
 
     /// The dtype this net's parameters are actually stored at, read off the first
@@ -134,458 +135,8 @@ impl Network {
     pub fn dtype(&self) -> DType {
         self.layers
             .iter()
-            .find_map(|l| Some(l.weight.variable.data().dtype()))
+            .find_map(|body| Some(body.dtype()))
             .unwrap_or(DType::Float32)
-    }
-
-    /// Compile blueprint on the given device at the run's weight precision,
-    /// deriving the architecture-affecting knobs from the topology (seed +
-    /// dropout) so replay reproduces the exact net.
-    ///
-    /// The dtype is the engine's single authority (`RaceConfig::dtype`) — every
-    /// build site passes it, so a run cannot end up with a mixed-precision
-    /// population.
-    pub fn build_with_dtype(
-        graph: &Topology,
-        device: Device,
-        dtype: DType,
-    ) -> flodl::tensor::Result<Self> {
-        Self::build_with_options(
-            graph,
-            &NetworkOptions {
-                device,
-                dtype,
-                // Canonical init: the run's shared weight seed when the engine stamped one, else
-                // the blueprint's own — a replay of an older run (whose blueprints predate
-                topology_seed: graph
-                    .options
-                    .weight_seed
-                    .unwrap_or(graph.options.topology_seed),
-                dropout_prob: graph.options.dropout_prob,
-            },
-        )
-        .inspect(|net| {
-            net.eval();
-        })
-    }
-
-    /// Compile a validated blueprint into an executable flodl module.
-    pub fn build_with_options(
-        graph: &Topology,
-        opts: &NetworkOptions,
-    ) -> flodl::tensor::Result<Self> {
-        Self::build_inner(graph, opts, None)
-    }
-
-    /// Compile with the run's LAYER INVENTORY: every piece's initial values come from its own
-    /// identity (`(kind, in_dim, out_dim, occurrence)` + run seed) instead of from a position
-    pub fn build_with_inventory(
-        graph: &Topology,
-        device: Device,
-        dtype: DType,
-        inventory: &mut LayerInventory,
-    ) -> flodl::tensor::Result<Self> {
-        // Twin indices count within ONE net, so a net's first `16→16` node is `#0`
-        // whatever the population drew before
-        inventory.begin_net();
-        Self::build_inner(
-            graph,
-            &NetworkOptions {
-                device,
-                dtype,
-                // The canonical init seed still salts the FIRST draw; with an inventory
-                // the per-piece key is what decides, so this stays only for parity.
-                topology_seed: graph
-                    .options
-                    .weight_seed
-                    .unwrap_or(graph.options.topology_seed),
-                dropout_prob: graph.options.dropout_prob,
-            },
-            Some(inventory),
-        )
-        .inspect(|net| {
-            net.eval();
-        })
-    }
-
-    fn build_inner(
-        graph: &Topology,
-        opts: &NetworkOptions,
-        mut inventory: Option<&mut LayerInventory>,
-    ) -> flodl::tensor::Result<Self> {
-        // Step 0: Validate (`validate` also refuses a port with several wires,
-        // one-source-per-port wiring table below can never be handed a stack to lose).
-        graph.validate().map_err(NetworkError::InvalidTopology)?;
-
-        // Step 1: Seed RNG, compute wiring table + per-node dims
-        let plan = Self::prepare_build(graph, opts);
-        let (mut rng, node_sources, node_dims) = (plan.rng, plan.node_sources, plan.node_dims);
-
-        // Step 2: One Linear per node
-        let layers = Self::build_linear_layers(
-            graph,
-            &node_dims,
-            opts.device,
-            opts.dtype,
-            rng.as_mut(),
-            inventory.as_deref_mut(),
-        )?;
-
-        // Step 3: Cross-dim bridges for wired sources
-        let port_projections = Self::bridge_diff_dims(
-            &node_sources,
-            &node_dims,
-            opts.device,
-            opts.dtype,
-            rng.as_mut(),
-            inventory.as_deref_mut(),
-        )?;
-
-        // Step 4: Per-hidden-node regularization
-        let dropout_layers = Self::build_dropout_layers(graph, opts);
-
-        // Step 4b: Per-port feature masks (the feature split; empty unless
-        // topology carries them). Constants — no parameters, nothing exported.
-        let port_masks = Self::build_port_masks(graph, opts)?;
-
-        // Step 5: Construct the Network struct
-        Self::assemble(
-            graph,
-            &node_dims,
-            &node_sources,
-            layers,
-            port_projections,
-            dropout_layers,
-            port_masks,
-        )
-    }
-
-    /// Step 1: Seed RNG, compute wiring table + per-node dims.
-    fn prepare_build(graph: &Topology, opts: &NetworkOptions) -> BuildPlan {
-        let node_inputs: Vec<usize> = graph.nodes.iter().map(|n| n.num_inputs).collect();
-        let node_sources = build_node_sources(&graph.connections, &node_inputs);
-        let node_dims = graph.node_dims();
-        let rng = Some(fastrand::Rng::with_seed(opts.topology_seed as u64));
-        debug!(
-            "Network::build -- graph id={} nodes={} wires={} input_dim={}",
-            graph.id,
-            graph.nodes.len(),
-            graph.connections.len(),
-            graph.options.input_dim.unwrap_or(1)
-        );
-        BuildPlan {
-            rng,
-            node_sources,
-            node_dims,
-        }
-    }
-    /// Build the per-node `Linear` layers from the topology (seeded).
-    fn build_linear_layers(
-        graph: &Topology,
-        node_dims: &[(usize, usize)],
-        device: Device,
-        dtype: DType,
-        mut rng: Option<&mut fastrand::Rng>,
-        mut inventory: Option<&mut LayerInventory>,
-    ) -> flodl::tensor::Result<Vec<Linear>> {
-        graph
-            .nodes
-            .iter()
-            .zip(node_dims)
-            .map(|(_node, &(in_dim, out_dim))| {
-                if let Some(inv) = inventory.as_deref_mut() {
-                    let vals = inv.piece(PieceKind::Layer, in_dim, out_dim);
-                    Self::linear_from_piece(vals, in_dim as i64, out_dim as i64, device, dtype)
-                } else {
-                    Self::create_linear_with_seed(
-                        in_dim as i64,
-                        out_dim as i64,
-                        device,
-                        dtype,
-                        rng.as_deref_mut(),
-                    )
-                }
-            })
-            .collect()
-    }
-
-    /// Step 4: Cross-dim bridges — one optional projection per input port, allocated
-    /// only when that port's single source disagrees with the node's `in_dim`.
-    fn bridge_diff_dims(
-        node_sources: &[Vec<Option<Port>>],
-        node_dims: &[(usize, usize)],
-        device: Device,
-        dtype: DType,
-        mut rng: Option<&mut fastrand::Rng>,
-        mut inventory: Option<&mut LayerInventory>,
-    ) -> flodl::tensor::Result<Vec<Vec<Option<Linear>>>> {
-        node_sources
-            .iter()
-            .enumerate()
-            .map(|(node_id, ports)| {
-                let in_dim = node_dims[node_id].0;
-                ports
-                    .iter()
-                    .map(|source| {
-                        let Some(source) = source else {
-                            return Ok(None);
-                        };
-                        let src_dim = node_dims[source.node].1;
-                        if src_dim == in_dim {
-                            Ok(None)
-                        } else if let Some(inv) = inventory.as_deref_mut() {
-                            let vals = inv.piece(PieceKind::Bridge, src_dim, in_dim);
-                            Ok(Some(Self::linear_from_piece(
-                                vals,
-                                src_dim as i64,
-                                in_dim as i64,
-                                device,
-                                dtype,
-                            )?))
-                        } else {
-                            Ok(Some(Self::create_linear_with_seed(
-                                src_dim as i64,
-                                in_dim as i64,
-                                device,
-                                dtype,
-                                rng.as_deref_mut(),
-                            )?))
-                        }
-                    })
-                    .collect()
-            })
-            .collect()
-    }
-
-    /// Step 5: Per-node dropout layers -- only hidden nodes when dropout_prob > 0.
-    fn build_dropout_layers(
-        graph: &Topology,
-        opts: &NetworkOptions,
-    ) -> Vec<Option<flodl::nn::Dropout>> {
-        graph
-            .nodes
-            .iter()
-            .map(|node| {
-                if node.kind == crate::graph::node::NodeKind::Hidden && opts.dropout_prob > 0.0 {
-                    Some(flodl::nn::Dropout::new(opts.dropout_prob as f64))
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
-
-    /// Step 4b: Per-port feature masks as constant 0/1 tensors.
-    fn build_port_masks(
-        graph: &Topology,
-        opts: &NetworkOptions,
-    ) -> flodl::tensor::Result<Vec<Vec<Option<Tensor>>>> {
-        let d = graph.options.input_dim.unwrap_or(1) as i64;
-        graph
-            .nodes
-            .iter()
-            .map(|node| {
-                (0..node.num_outputs.max(1))
-                    .map(|p| {
-                        let Some(mask) = node.port_feature_mask(p) else {
-                            return Ok(None);
-                        };
-                        let t = match opts.dtype {
-                            DType::Float64 => Tensor::from_f64(
-                                &mask
-                                    .iter()
-                                    .map(|b| if *b == 0 { 0.0 } else { 1.0 })
-                                    .collect::<Vec<f64>>(),
-                                &[1, d],
-                                opts.device,
-                            )?,
-                            _ => Self::tensor_at(
-                                &mask
-                                    .iter()
-                                    .map(|b| if *b == 0 { 0.0 } else { 1.0 })
-                                    .collect::<Vec<f32>>(),
-                                &[1, d],
-                                opts.device,
-                                opts.dtype,
-                            )?,
-                        };
-                        Ok(Some(t))
-                    })
-                    .collect::<flodl::tensor::Result<Vec<_>>>()
-            })
-            .collect()
-    }
-
-    /// Step 6: Construct the Network struct from all built pieces.
-    fn assemble(
-        graph: &Topology,
-        node_dims: &[(usize, usize)],
-        node_sources: &[Vec<Option<crate::graph::topology::Port>>],
-        layers: Vec<Linear>,
-        port_projections: Vec<Vec<Option<Linear>>>,
-        dropout_layers: Vec<Option<flodl::nn::Dropout>>,
-        port_masks: Vec<Vec<Option<Tensor>>>,
-    ) -> flodl::tensor::Result<Network> {
-        let topo = &graph.options;
-        let output_node = graph.nodes.len() - 1;
-        // The gene turns loops on. A HIDDEN node loops when its OWN output width fits its own
-        // input width, so its pre-activation can go back through the SAME layer — the loop that
-        // fires on 784 → 10 nets, where most hidden nodes are 64 → 64.
-        let recur_nodes: Vec<bool> = graph
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(i, node)| {
-                topo.recur
-                    && node.kind == crate::graph::node::NodeKind::Hidden
-                    && node_dims[i].0 == node_dims[i].1
-            })
-            .collect();
-        // The NETWORK-level sweep is the wider loop and still needs the input width to fit the
-        // output width, or the feedback would not fit the first layer.
-        let recur_outer = topo.recur && node_dims[0].0 == node_dims[output_node].1;
-        let name = format!("network_{}_{}", graph.id, fastrand::u64(..));
-        debug!(
-            "Network::build -- {} port_proj_levels, dims={:?}",
-            port_projections.len(),
-            node_dims
-                .iter()
-                .map(|&(i, o)| format!("{i}->{o}"))
-                .collect::<Vec<_>>()
-        );
-        Ok(Network {
-            name,
-            input_dim: topo.input_dim.unwrap_or(1),
-            hidden_dim: node_dims.iter().map(|&(_, out)| out).max().unwrap_or(8),
-            layers,
-            connections: graph.connections.clone(),
-            nodes: graph.nodes.clone(),
-            node_dims: node_dims.to_vec(),
-            node_sources: node_sources.to_vec(),
-            output_node,
-            port_projections,
-            dropout_layers,
-            port_masks,
-            recur: topo.recur,
-            recur_outer,
-            recur_nodes,
-        })
-    }
-
-    /// Build a tensor from f32 values at the RUN's width.
-    ///
-    /// The init distributions are drawn and computed in f32 on purpose: the draw is
-    /// seeded per piece, so changing the STORAGE width must not change *which*
-    /// numbers a piece is born with — only how precisely they are kept. That is what
-    /// makes an `f32` run and a `bf16` run the same gene draw at two widths.
-    fn tensor_at(
-        vals: &[f32],
-        shape: &[i64],
-        device: Device,
-        dtype: DType,
-    ) -> flodl::tensor::Result<Tensor> {
-        let t = Tensor::from_f32(vals, shape, device)?;
-        if dtype == DType::Float32 {
-            Ok(t)
-        } else {
-            t.to_dtype(dtype)
-        }
-    }
-
-    /// Build a `Linear` from an INVENTORY piece — `in*out` weight values followed
-    fn linear_from_piece(
-        vals: &[f64],
-        in_dim: i64,
-        out_dim: i64,
-        device: Device,
-        dtype: DType,
-    ) -> flodl::tensor::Result<Linear> {
-        let n = (out_dim * in_dim) as usize;
-        let need = n + out_dim as usize;
-        if vals.len() < need {
-            return Err(flodl::tensor::TensorError::new(&format!(
-                "layer inventory: piece holds {} values, {need} needed for {in_dim}->{out_dim}",
-                vals.len()
-            )));
-        }
-        let bound = 1.0 / (in_dim as f64).sqrt();
-        let w: Vec<f64> = vals[..n].iter().map(|v| v * bound).collect();
-        let b: Vec<f64> = vals[n..need].iter().map(|v| v * bound).collect();
-        let (weight, bias) = match dtype {
-            DType::Float64 => (
-                Tensor::from_f64(&w, &[out_dim, in_dim], device)?,
-                Tensor::from_f64(&b, &[out_dim], device)?,
-            ),
-            _ => {
-                let w32: Vec<f32> = w.iter().map(|&v| v as f32).collect();
-                let b32: Vec<f32> = b.iter().map(|&v| v as f32).collect();
-                (
-                    Self::tensor_at(&w32, &[out_dim, in_dim], device, dtype)?,
-                    Self::tensor_at(&b32, &[out_dim], device, dtype)?,
-                )
-            }
-        };
-        Ok(Linear {
-            weight: Parameter::new(weight, "weight"),
-            bias: Some(Parameter::new(bias, "bias")),
-        })
-    }
-
-    /// Create a `Linear(in → out)` layer from the seeded RNG (replicating flodl's
-    /// init distributions); `None` falls back to flodl's internal RNG.
-    fn create_linear_with_seed(
-        in_dim: i64,
-        out_dim: i64,
-        device: Device,
-        dtype: DType,
-        rng: Option<&mut fastrand::Rng>,
-    ) -> flodl::tensor::Result<Linear> {
-        let Some(rng) = rng else {
-            // flodl's own init is f32; adopt the run's width on the way out so this
-            // fallback cannot hand a run a layer at the wrong precision.
-            let mut layer = Linear::on_device(in_dim, out_dim, device)?;
-            if dtype != DType::Float32 {
-                let w = layer.weight.variable.data().to_dtype(dtype)?;
-                layer.weight.variable.set_data(w);
-                if let Some(bias) = &mut layer.bias {
-                    let b = bias.variable.data().to_dtype(dtype)?;
-                    bias.variable.set_data(b);
-                }
-            }
-            return Ok(layer);
-        };
-        let n = (out_dim * in_dim) as usize;
-        let bound = 1.0 / (in_dim as f64).sqrt();
-        let w = match dtype {
-            DType::Float64 => {
-                let data: Vec<f64> = (0..n).map(|_| (rng.f64() * 2.0 - 1.0) * bound).collect();
-                Tensor::from_f64(&data, &[out_dim, in_dim], device)?
-            }
-            _ => {
-                let data: Vec<f32> = (0..n)
-                    .map(|_| ((rng.f64() * 2.0 - 1.0) * bound) as f32)
-                    .collect();
-                Self::tensor_at(&data, &[out_dim, in_dim], device, dtype)?
-            }
-        };
-        let b = match dtype {
-            DType::Float64 => {
-                let data: Vec<f64> = (0..out_dim as usize)
-                    .map(|_| (rng.f64() * 2.0 - 1.0) * bound)
-                    .collect();
-                Tensor::from_f64(&data, &[out_dim], device)?
-            }
-            _ => {
-                let data: Vec<f32> = (0..out_dim as usize)
-                    .map(|_| ((rng.f64() * 2.0 - 1.0) * bound) as f32)
-                    .collect();
-                Self::tensor_at(&data, &[out_dim], device, dtype)?
-            }
-        };
-        Ok(Linear {
-            weight: Parameter::new(w, "weight"),
-            bias: Some(Parameter::new(b, "bias")),
-        })
     }
 }
 
@@ -631,8 +182,26 @@ impl Network {
         ports: Vec<Variable>,
         node_id: usize,
         batch: i64,
+        seq: Option<i64>,
     ) -> flodl::tensor::Result<Variable> {
         let n = ports.len();
+        // eli5: adding two token blocks element-by-element SILENTLY BROADCASTS a
+        // shorter time axis, which turns a shape bug into a model that just
+        // trains badly. Say so here, once, instead of debugging a flat loss.
+        if let Some(first) = ports.first().map(|p| p.data().shape().to_vec())
+            && first.len() >= 3
+        {
+            for p in &ports {
+                let shape = p.data().shape();
+                if shape != first.as_slice() {
+                    return Err(flodl::tensor::TensorError::new(&format!(
+                        "combine at node {node_id}: ports disagree on shape {:?} vs {:?} — \
+                         a sequence batch must share one time axis",
+                        first, shape
+                    )));
+                }
+            }
+        }
         let mut iter = ports.into_iter();
         let Some(mut result) = iter.next() else {
             // No wired ports: a topology can declare an input port that no wire feeds (a
@@ -643,8 +212,14 @@ impl Network {
             // a fallback batch of 1 silently shrinks an unwired node's output, and any sibling
             // wire it then meets has a different leading dim.
             let dim = self.node_dims[node_id].0 as i64;
+            // eli5: the zero block matches the batch's rank, so a token net stays
+            // rank-3 all the way through.
+            let zero_shape = match seq {
+                Some(t) => vec![batch, t, dim],
+                None => vec![batch, dim],
+            };
             debug!(
-                "Network::forward -- node {node_id} has no wired input port; feeding zeros [{batch}, {dim}]"
+                "Network::forward -- node {node_id} has no wired input port; feeding zeros {zero_shape:?}"
             );
             // The fallback must match the NET's width: a bf16 node meeting an f32
             // zero tensor is a dtype error at the first combine, not a rounding one.
@@ -652,12 +227,12 @@ impl Network {
                 dtype: self
                     .layers
                     .get(node_id)
-                    .map(|l| l.weight.variable.data().dtype())
+                    .map(|body| body.dtype())
                     .unwrap_or(flodl::DType::Float32),
                 device: Device::CPU,
             };
             return Ok(Variable::new(
-                flodl::Tensor::zeros(&[batch, dim], opts).unwrap(),
+                flodl::Tensor::zeros(&zero_shape, opts).unwrap(),
                 false,
             ));
         };
@@ -722,50 +297,6 @@ impl Network {
         crate::spec::NetworkFacts::from_network(self).to_json()
     }
 
-    /// The loop's own curve: per sweep `(mean |y|, max |y|, mean |Δ| vs the previous
-    /// sweep)` on a batch-1 ZERO probe. One row for a single-sweep net, two for a
-    /// recurrent one — `Δ` is how far the loop moved the output, `mean |y|` whether it is
-    /// contracting (`<` the last sweep) or growing. Deterministic: eval mode, no masks.
-    pub fn recurrence_curve(&self) -> flodl::tensor::Result<Vec<(f32, f32, f32)>> {
-        let device = self
-            .layers
-            .first()
-            .map(|l| l.weight.variable.data().device())
-            .unwrap_or(Device::CPU);
-        // The probe rides the NET's width: a zero tensor at f32 meeting a bf16 layer
-        // is a matmul dtype error, not a reading.
-        let opts = flodl::TensorOptions {
-            dtype: self.dtype(),
-            device,
-        };
-        let mut probe = Variable::new(Tensor::zeros(&[1, self.input_dim as i64], opts)?, false);
-        let sweeps = 1 + usize::from(self.recur_outer);
-        let mut prev: Option<Vec<f32>> = None;
-        let mut curve = Vec::with_capacity(sweeps);
-        for _ in 0..sweeps {
-            let (ports, feedback) = self.forward_pass(&probe)?;
-            let y = ports
-                .get(&(self.output_node, 0))
-                .cloned()
-                .expect("output node port 0 must exist");
-            let vals = y.data().to_f32_vec()?;
-            let n = vals.len().max(1) as f32;
-            let mean = vals.iter().map(|v| v.abs()).sum::<f32>() / n;
-            let max = vals.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-            let delta = prev.as_ref().map_or(0.0, |p| {
-                vals.iter()
-                    .zip(p.iter())
-                    .map(|(a, b)| (a - b).abs())
-                    .sum::<f32>()
-                    / n
-            });
-            curve.push((mean, max, delta));
-            prev = Some(vals);
-            probe = feedback;
-        }
-        Ok(curve)
-    }
-
     /// Reconstruct the graph blueprint this network was built from — same nodes,
     /// wiring and dims. `topology_seed`/`dropout_prob` are pinned to neutral values.
     pub fn topology_blueprint(&self) -> crate::graph::topology::Topology {
@@ -781,261 +312,6 @@ impl Network {
         topo.connections = self.connections.clone();
         topo
     }
-
-    /// Copy the weights of `other` into `self`, layer by layer — architectures must
-    /// match (asserted). Leaf weights only; gradients never flow across the pair.
-    pub fn clone_weights_from(&mut self, other: &Network) -> flodl::tensor::Result<()> {
-        if self.layers.len() != other.layers.len() {
-            return Err(flodl::tensor::TensorError::new(&format!(
-                "clone_weights_from: architecture mismatch ({} vs {} layers)",
-                self.layers.len(),
-                other.layers.len()
-            )));
-        }
-        for (dst, src) in self.layers.iter_mut().zip(other.layers.iter()) {
-            let sw = src.weight.variable.data();
-            let dw = dst.weight.variable.data();
-            if dw.shape() != sw.shape() {
-                return Err(flodl::tensor::TensorError::new(&format!(
-                    "clone_weights_from: layer weight shape mismatch {:?} vs {:?}",
-                    dw.shape(),
-                    sw.shape()
-                )));
-            }
-            dst.weight.variable.set_data(sw.clone());
-            match (&mut dst.bias, &src.bias) {
-                (Some(db), Some(sb)) => {
-                    let sbt = sb.variable.data();
-                    db.variable.set_data(sbt.clone());
-                }
-                (None, None) => {}
-                _ => {
-                    return Err(flodl::tensor::TensorError::new(
-                        "clone_weights_from: bias presence mismatch",
-                    ));
-                }
-            }
-        }
-        // Port projections: iterate in lockstep, copying the Some(...) pairs.
-        for (dst_ports, src_ports) in self
-            .port_projections
-            .iter_mut()
-            .zip(other.port_projections.iter())
-        {
-            for (dst_proj, src_proj) in dst_ports.iter_mut().zip(src_ports.iter()) {
-                match (dst_proj, src_proj) {
-                    (Some(dp), Some(sp)) => {
-                        let sw = sp.weight.variable.data();
-                        dp.weight.variable.set_data(sw.clone());
-                        match (&mut dp.bias, &sp.bias) {
-                            (Some(db), Some(sb)) => {
-                                let sbt = sb.variable.data();
-                                db.variable.set_data(sbt.clone());
-                            }
-                            (None, None) => {}
-                            _ => {
-                                return Err(flodl::tensor::TensorError::new(
-                                    "clone_weights_from: projection bias mismatch",
-                                ));
-                            }
-                        }
-                    }
-                    (None, None) => {}
-                    _ => {
-                        return Err(flodl::tensor::TensorError::new(
-                            "clone_weights_from: projection presence mismatch",
-                        ));
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-    /// Copy `donor`'s TRAINED leaf weights into the nodes `map` pairs up, leaving every unmatched
-    /// node (and every bridge whose shape no longer matches) at its own init.
-    pub fn transplant_weights_from(
-        &mut self,
-        donor: &Network,
-        map: &[(usize, usize)],
-    ) -> flodl::tensor::Result<usize> {
-        let mut copied = 0usize;
-        for &(child, parent) in map {
-            if child >= self.layers.len() || parent >= donor.layers.len() {
-                continue;
-            }
-            let (child_dims, donor_dims) = (self.node_dims[child], donor.node_dims[parent]);
-            // A different OUTPUT width is a different piece; a different INPUT width
-            // changed set of sources, and the donor's rows (its output neurons) still carry
-            if child_dims.1 != donor_dims.1 {
-                continue;
-            }
-            {
-                let (dst, src) = (&mut self.layers[child], &donor.layers[parent]);
-                let (dw, sw) = (dst.weight.variable.data(), src.weight.variable.data());
-                if dw.shape() == sw.shape() {
-                    dst.weight.variable.set_data(sw);
-                } else {
-                    // Merge by input COLUMN: copy the donor's first `in_dim` columns row by row
-                    // leave the columns the child gained at their inventory init.
-                    let (c_in, c_out) = (child_dims.0, child_dims.1);
-                    let d_in = donor_dims.0;
-                    let (merged, donor_w) = (dw.to_f32_vec()?, sw.to_f32_vec()?);
-                    if merged.len() != c_in * c_out || donor_w.len() != d_in * c_out {
-                        continue;
-                    }
-                    let merged = Self::merge_input_columns(merged, c_in, &donor_w, d_in);
-                    let device = dst.weight.variable.data().device();
-                    // Inherited weights keep the CHILD's width — a merge must never
-                    // hand a bf16 child an f32 parameter.
-                    let dtype = dst.weight.variable.data().dtype();
-                    let merged =
-                        Self::tensor_at(&merged, &[c_out as i64, c_in as i64], device, dtype)?;
-                    dst.weight.variable.set_data(merged);
-                }
-                if let (Some(db), Some(sb)) = (&mut dst.bias, &src.bias) {
-                    let sbt = sb.variable.data();
-                    if db.variable.data().shape() == sbt.shape() {
-                        db.variable.set_data(sbt);
-                    }
-                }
-            }
-            // Bridges are wiring, not genes: a port projection is copied
-            // child kept the same port and the same dims, otherwise it keeps its init.
-            let donor_ports = &donor.port_projections[parent];
-            for (dp, sp) in self.port_projections[child]
-                .iter_mut()
-                .zip(donor_ports.iter())
-            {
-                let (Some(dp), Some(sp)) = (dp, sp) else {
-                    continue;
-                };
-                let (dpt, spt) = (dp.weight.variable.data(), sp.weight.variable.data());
-                if dpt.shape() != spt.shape() {
-                    continue;
-                }
-                dp.weight.variable.set_data(spt);
-                if let (Some(db), Some(sb)) = (&mut dp.bias, &sp.bias) {
-                    let sbt = sb.variable.data();
-                    if db.variable.data().shape() == sbt.shape() {
-                        db.variable.set_data(sbt);
-                    }
-                }
-            }
-            copied += 1;
-        }
-        Ok(copied)
-    }
-
-    /// Copy `donor`'s input columns into a `c_in`-wide matrix, row by row.
-    fn merge_input_columns(
-        mut child: Vec<f32>,
-        c_in: usize,
-        donor: &[f32],
-        d_in: usize,
-    ) -> Vec<f32> {
-        let out = child.len() / c_in.max(1);
-        for row in 0..out {
-            for col in 0..c_in.min(d_in) {
-                child[row * c_in + col] = donor[row * d_in + col];
-            }
-        }
-        child
-    }
-
-    /// All learnable parameters as one flat f32 vector in a deterministic order —
-    /// the `Send`-safe weight format (`Network` itself is `!Send`).
-    pub fn export_weights(&self) -> flodl::tensor::Result<Vec<f32>> {
-        let mut out = Vec::new();
-        let mut count = 0usize;
-        let push_tensor = |t: &flodl::tensor::Tensor,
-                           out: &mut Vec<f32>,
-                           count: &mut usize|
-         -> flodl::tensor::Result<()> {
-            let v = t.to_f32_vec()?;
-            *count += 1;
-            out.extend_from_slice(&v);
-            Ok(())
-        };
-        for layer in &self.layers {
-            push_tensor(&layer.weight.variable.data(), &mut out, &mut count)?;
-            if let Some(b) = &layer.bias {
-                push_tensor(&b.variable.data(), &mut out, &mut count)?;
-            }
-        }
-        for ports in &self.port_projections {
-            for p in ports.iter().flatten() {
-                push_tensor(&p.weight.variable.data(), &mut out, &mut count)?;
-                if let Some(b) = &p.bias {
-                    push_tensor(&b.variable.data(), &mut out, &mut count)?;
-                }
-            }
-        }
-        out.splice(0..0, [count as f32, out.len() as f32]);
-        Ok(out)
-    }
-
-    /// Load weights produced by [`Self::export_weights`] (same architecture —
-    /// asserted); overwrites leaf weights in place, gradients never flow across.
-    pub fn import_weights(&mut self, blob: &[f32]) -> flodl::tensor::Result<()> {
-        let Some(&[count, total]) = blob.first_chunk::<2>() else {
-            return Err(flodl::tensor::TensorError::new(
-                "import_weights: blob too small for header",
-            ));
-        };
-        let count = count as usize;
-        let total = total as usize;
-        if blob.len() - 2 != total {
-            return Err(flodl::tensor::TensorError::new(&format!(
-                "import_weights: header says {} values, blob holds {}",
-                total,
-                blob.len() - 2
-            )));
-        }
-        let mut cursor = 2usize;
-        let mut seen = 0usize;
-        // Load one tensor's worth of f32s into `var`; `set_data` swaps storage
-        // place so optimizer handles stay valid (requires_grad re-enabled).
-        let load = |var: &flodl::Variable,
-                    blob: &[f32],
-                    cursor: &mut usize,
-                    seen: &mut usize|
-         -> flodl::tensor::Result<()> {
-            let data = var.data();
-            let shape = data.shape();
-            let n: usize = shape.iter().product::<i64>() as usize;
-            let chunk = blob
-                .get(*cursor..*cursor + n)
-                .ok_or_else(|| flodl::tensor::TensorError::new("import_weights: blob truncated"))?;
-            // Imported weights adopt the DESTINATION parameter's width: an f32 blob
-            // (an older run's champion) can seed a bf16 net, and a bf16 blob is not
-            // silently widened.
-            let fresh = Self::tensor_at(chunk, &shape, data.device(), var.data().dtype())?;
-            var.set_data(fresh);
-            *cursor += n;
-            *seen += 1;
-            Ok(())
-        };
-        for layer in &self.layers {
-            load(&layer.weight.variable, blob, &mut cursor, &mut seen)?;
-            if let Some(b) = &layer.bias {
-                load(&b.variable, blob, &mut cursor, &mut seen)?;
-            }
-        }
-        for ports in &self.port_projections {
-            for p in ports.iter().flatten() {
-                load(&p.weight.variable, blob, &mut cursor, &mut seen)?;
-                if let Some(b) = &p.bias {
-                    load(&b.variable, blob, &mut cursor, &mut seen)?;
-                }
-            }
-        }
-        if seen != count {
-            return Err(flodl::tensor::TensorError::new(&format!(
-                "import_weights: architecture mismatch — blob holds {count} tensors, net has {seen}"
-            )));
-        }
-        Ok(())
-    }
 }
 
 // ── Forward pass — one sweep, plus the recurrence wrapper ─────────────────
@@ -1048,12 +324,23 @@ impl Network {
     /// × N nodes → output. Returns every port's tensor plus the OUTPUT node's
     /// **pre-activation** base — the signal for recurrence, taken before its port activation
     /// so a `softmax`/`log_softmax` head is not fed back already saturated.
-    fn forward_pass(&self, input: &Variable) -> flodl::tensor::Result<PassOutputs> {
+    pub(crate) fn forward_pass(&self, input: &Variable) -> flodl::tensor::Result<PassOutputs> {
         // Per-port outputs, keyed by (node_id, port_index); consumers look up
         // exact port they are wired
         // The batch the zero-input fallback must carry: an unwired node invents no batch of its
         // own, or its output loses the batch every wired sibling has.
         let batch = input.data().shape()[0];
+        // eli5: on a token batch `[batch, time, width]` the fallback also has to
+        // carry TIME, or an unwired node hands a rank-2 tensor to a rank-3 net.
+        // An embedding net is the exception the rank test cannot see: its RAW input
+        // is `[batch, time]` ids, but the table makes every layer rank 3, so dim 1
+        // is the time axis there too.
+        let seq = input
+            .data()
+            .shape()
+            .get(1)
+            .copied()
+            .filter(|_| input.data().shape().len() >= 3 || self.input_is_embedding());
         let mut port_outputs: HashMap<(usize, usize), Variable> = HashMap::new();
         let mut output_base: Option<Variable> = None;
 
@@ -1065,7 +352,7 @@ impl Network {
                 self.layers[node_id].forward(input)?
             } else {
                 let ports = self.gather_port_tensors(&port_outputs, node_id)?;
-                let combined = self.combine_inputs(ports, node_id, batch)?;
+                let combined = self.combine_inputs(ports, node_id, batch, seq)?;
                 let projected = self.layers[node_id].forward(&combined)?;
                 // Standardize + dropout BEFORE the port split, so every port sees
                 // the same tensor and the mask draw is one-per-node.
@@ -1172,6 +459,7 @@ impl Module for Network {
 mod tests {
     use super::*;
     use crate::graph::node::Activation;
+    use crate::graph::topology::Topology;
     use flodl::{DType, Tensor, TensorOptions};
 
     fn cpu_opts() -> TensorOptions {
@@ -1216,6 +504,54 @@ mod tests {
         assert_eq!(a.export_weights().unwrap(), b.export_weights().unwrap());
         let c = Network::build(&tiny_graph(8, None), Device::CPU).unwrap();
         assert_ne!(a.export_weights().unwrap(), c.export_weights().unwrap());
+    }
+
+    /// Reference blueprint with an EMBEDDING front-end: `V=96` ids in, a table row of
+    /// width 8, then an `8 → 96` readout — the language model's `V → d → V` shape.
+    fn embedding_graph(seed: usize) -> Topology {
+        let mut graph = Topology::new(0, None);
+        graph.options.input_dim = Some(96);
+        graph.options.output_dim = Some(96);
+        graph.options.embedding_dim = Some(8);
+        graph.nodes.push(Node::new_input(0, 1));
+        let mut out = Node::new_output(1, 1, 1);
+        out.hidden_dim = Some(96);
+        graph.nodes.push(out);
+        graph.options.topology_seed = seed;
+        graph.options.weight_seed = Some(seed);
+        graph.refresh_labels();
+        graph.finalize();
+        graph
+    }
+
+    /// The Input node reads IDS and writes table rows; the estimate counts the table
+    /// once (no bias) and the forward keeps the time axis.
+    #[test]
+    fn an_embedding_input_reads_ids_and_its_table_is_the_estimate() {
+        let g = embedding_graph(7);
+        assert_eq!(g.node_dims()[0], (96, 8), "V ids in, one row of 8 out");
+        let net = Network::build(&g, Device::CPU).unwrap();
+        assert!(net.input_is_embedding());
+        assert_eq!(net.input_vocab(), Some(96));
+        // eli5: table `V·d` (no bias) + readout `d·V + V`.
+        assert_eq!(g.param_estimate(), 96 * 8 + 8 * 96 + 96);
+        let ids = Tensor::from_i64(&[0, 5, 95, 3], &[2, 2], Device::CPU).unwrap();
+        let y = net.forward(&Variable::new(ids, false)).unwrap();
+        assert_eq!(y.data().shape(), &[2, 2, 96]);
+        // Export writes the table and the readout's weight+bias: three tensors.
+        let blob = net.export_weights().unwrap();
+        assert_eq!(blob[0] as usize, 3, "table + readout weight + readout bias");
+    }
+
+    /// Regression: the eval bench must not cast an embedding net's token ids to the
+    /// net's float dtype — doing so turns indices into numbers and the lookup refuses
+    /// the batch, which surfaced as `eval bench failed` at stop.
+    #[test]
+    fn bench_eval_preserves_embedding_token_ids() {
+        let mut net = Network::build(&embedding_graph(7), Device::CPU).unwrap();
+        let ids = Tensor::from_i64(&[0, 1, 95, 3], &[2, 2], Device::CPU).unwrap();
+        crate::utils::race_steps::bench_eval_forward(&mut net, &ids, 1, 2)
+            .expect("the eval bench must keep Int64 token ids Int64");
     }
 
     /// Transplant is how a crossover child inherits: paired nodes take the donor's
@@ -1312,6 +648,39 @@ mod tests {
     }
 
     // ── execution (Network) ───────────────────────────────────────────────
+
+    /// A rank-3 batch `[batch, time, width]` survives a Linear-only net: the
+    /// Linear acts on the last axis per position and every stage keeps the rank.
+    /// This is the baseline the attention node has to beat — no attention yet.
+    #[test]
+    fn a_linear_only_net_keeps_a_sequence_batch_rank_three() {
+        let mut graph = Topology::new(0, None);
+        graph.options.input_dim = Some(5);
+        graph.options.output_dim = Some(5);
+        // eli5: every node 5 wide, so the whole net is `5 -> 5` per position.
+        let mut input = Node::new_input(0, 1);
+        input.hidden_dim = Some(5);
+        graph.nodes.push(input);
+        let mut hidden = Node::new_hidden(1, 1, 1);
+        hidden.hidden_dim = Some(5);
+        graph.nodes.push(hidden);
+        let mut out = Node::new_output(2, 1, 1);
+        out.hidden_dim = Some(5);
+        graph.nodes.push(out);
+        graph.refresh_labels();
+        graph.finalize();
+
+        let net = Network::build(&graph, Device::CPU).unwrap();
+        let (batch, time, width) = (4i64, 8i64, 5i64);
+        let data = Tensor::from_f32(
+            &vec![0.25f32; (batch * time * width) as usize],
+            &[batch, time, width],
+            Device::CPU,
+        )
+        .unwrap();
+        let output = net.forward(&Variable::new(data, false)).unwrap();
+        assert_eq!(output.data().shape(), &[batch, time, width]);
+    }
 
     #[test]
     fn test_network_build_and_forward() {
@@ -1892,6 +1261,7 @@ mod tests {
 #[cfg(test)]
 mod var_dim_test {
     use super::*;
+    use crate::graph::topology::Topology;
     use flodl::{DType, Tensor, TensorOptions};
     use proptest::prelude::*;
 
@@ -2102,6 +1472,57 @@ mod var_dim_test {
         assert!(
             unmasked_spread > 1e-6,
             "control: without masks the same net DOES see feature 0 (spread {unmasked_spread})"
+        );
+    }
+
+    #[test]
+    fn unwired_attention_node_keeps_the_time_axis_with_embedding_input() {
+        // Regression: an embedding Input reads rank-2 ids, so taking the sequence axis
+        // from the RAW input rank dropped TIME from the zero fallback of a node with no
+        // wired port; the attention node then refused `[batch, width]`.
+        let opts = crate::graph::topology::TopologyOptions {
+            input_dim: Some(8),
+            output_dim: Some(8),
+            seq_len: Some(4),
+            embedding_dim: Some(4),
+            ..Default::default()
+        };
+        let mut graph = Topology::new(7, Some(opts));
+        graph.nodes.push(Node::new_input(0, 1));
+        // `finalize` normally stamps this from `embedding_dim`; the graph is hand-wired
+        // here so the embedding body is set directly.
+        graph.nodes[0].body = crate::graph::node::NodeBodyGene::Embedding { dim: 4 };
+        let mut wired = Node::new_hidden(1, 1, 1);
+        wired.hidden_dim = Some(4);
+        wired.body = crate::graph::node::NodeBodyGene::Attn { heads: 1 };
+        graph.nodes.push(wired);
+        // Reachable through its output wire, but no wire feeds it: the fallback path.
+        let mut unwired = Node::new_hidden(2, 1, 1);
+        unwired.hidden_dim = Some(4);
+        unwired.body = crate::graph::node::NodeBodyGene::Attn { heads: 1 };
+        graph.nodes.push(unwired);
+        graph.nodes.push(Node::new_output(3, 2, 1));
+        graph.connections.push(Connection {
+            from: Port { node: 0, index: 0 },
+            to: Port { node: 1, index: 0 },
+        });
+        graph.connections.push(Connection {
+            from: Port { node: 1, index: 0 },
+            to: Port { node: 3, index: 0 },
+        });
+        graph.connections.push(Connection {
+            from: Port { node: 2, index: 0 },
+            to: Port { node: 3, index: 1 },
+        });
+
+        let net = Network::build(&graph, Device::CPU).unwrap();
+        let ids: Vec<i64> = (0..8).collect();
+        let input = Variable::new(Tensor::from_i64(&ids, &[2, 4], Device::CPU).unwrap(), false);
+        let out = net.forward(&input).unwrap();
+        assert_eq!(
+            out.shape(),
+            &[2, 4, 8],
+            "the zero fallback must carry the time axis the embedding created"
         );
     }
 }

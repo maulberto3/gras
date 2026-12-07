@@ -10,20 +10,24 @@
 //! tensors = load_file("champion-0b9891b7.safetensors")
 //! ```
 //!
-//! Naming convention — **two families**, both required:
+//! Naming convention — node bodies plus bridge tensors, all required:
 //!
-//! - one Linear per graph node ⇒ a weight `node<N>.weight` of shape `[out, hidden]`
-//!   and a bias `node<N>.bias` of shape `[out]` (when present);
+//! - one body per graph node, named by its kind:
+//!   - Linear: `node<N>.weight` `[out, hidden]` and `node<N>.bias` `[out]` (when present);
+//!   - Attention: `node<N>.attn.q_proj.*`, `k_proj`, `v_proj`, `out_proj`, plus
+//!     `node<N>.attn.proj.*` for the `in -> d` adapter when the wires are another width;
+//!   - Embedding: `node<N>.embedding.weight` `[vocab, dim]`;
 //! - one Linear per **cross-dim bridge** (a wire whose source and target dims
 //!   differ) ⇒ `proj<N>_<port>_<src>.weight` `[in_dim, src_dim]` (+ `.bias`),
 //!   indexed by target node, target port, and the source's index on that port.
 //!
-//! A Python-side mirror builds `torch.nn.Linear(in, out)` per node, applies
-//! the `proj*` layers to the wires that need them, and `load_state_dict`-style
-//! copies by the same names — no gras code needed at inference. Writing
-//! the `node*` family produces a net that looks right and behaves like
+//! A Python-side mirror builds the matching module per body, applies the
+//! `proj*` layers to the wires that need them, and `load_state_dict`-style
+//! copies by the same names — no gras code needed at inference. Writing only
+//! the linear family produces a net that looks right and behaves like a
 //! stranger: the bridges stay at their random init, and on a net with mixed
-//! dims those bridges sit on the critical path.
+//! dims those bridges sit on the critical path. Non-linear bodies used to be
+//! rejected here entirely; that made their champions impossible to export.
 //!
 //! Round-trip: [`export_safetensors`] writes it, [`load_safetensors`] reads
 //! it back into an already-built [`Network`] (shapes must match —
@@ -32,6 +36,7 @@
 
 use std::path::{Path, PathBuf};
 
+use flodl::nn::Parameter;
 use flodl::tensor::{DType, Result, Tensor, TensorError};
 
 use crate::graph::network::Network;
@@ -48,8 +53,12 @@ struct TensorBlob {
 /// trained tensor must be here — missing port bridges silently cripple a net.
 fn collect_tensors(net: &Network) -> Result<Vec<TensorBlob>> {
     let mut blobs = Vec::new();
-    for (idx, layer) in net.layers.iter().enumerate() {
-        push_linear(&mut blobs, &format!("node{idx}"), layer)?;
+    for (idx, body) in net.layers.iter().enumerate() {
+        // eli5: every body names its own tensors relative to the node. A new body
+        // therefore cannot be forgotten here — it has to answer this call.
+        for (suffix, parameter) in body.named_parameters() {
+            push_parameter(&mut blobs, &format!("node{idx}.{suffix}"), &parameter)?;
+        }
     }
     // `proj<N>_<port>_0`: one bridge per input port, so the trailing source index
     for (node, ports) in net.port_projections.iter().enumerate() {
@@ -62,23 +71,23 @@ fn collect_tensors(net: &Network) -> Result<Vec<TensorBlob>> {
     Ok(blobs)
 }
 
+/// Append one parameter under its fully qualified name.
+fn push_parameter(blobs: &mut Vec<TensorBlob>, name: &str, parameter: &Parameter) -> Result<()> {
+    let data = parameter.variable.data();
+    blobs.push(TensorBlob {
+        name: name.to_string(),
+        dtype: dtype_tag(data.dtype()),
+        shape: data.shape(),
+        data: data.to_blob()?,
+    });
+    Ok(())
+}
+
 /// Append one Linear's weight (+ optional bias) under `prefix`.
 fn push_linear(blobs: &mut Vec<TensorBlob>, prefix: &str, layer: &flodl::nn::Linear) -> Result<()> {
-    let w = layer.weight.variable.data();
-    blobs.push(TensorBlob {
-        name: format!("{prefix}.weight"),
-        dtype: dtype_tag(w.dtype()),
-        shape: w.shape(),
-        data: w.to_blob()?,
-    });
-    if let Some(b) = &layer.bias {
-        let bt = b.variable.data();
-        blobs.push(TensorBlob {
-            name: format!("{prefix}.bias"),
-            dtype: dtype_tag(bt.dtype()),
-            shape: bt.shape(),
-            data: bt.to_blob()?,
-        });
+    push_parameter(blobs, &format!("{prefix}.weight"), &layer.weight)?;
+    if let Some(bias) = &layer.bias {
+        push_parameter(blobs, &format!("{prefix}.bias"), bias)?;
     }
     Ok(())
 }
@@ -172,8 +181,15 @@ pub fn load_safetensors(net: &mut Network, path: &Path) -> Result<()> {
     let data_start = 8 + hdr_len;
 
     let mut copied = 0usize;
-    for (idx, layer) in net.layers.iter_mut().enumerate() {
-        copied += load_linear(&header, &raw[data_start..], &format!("node{idx}"), layer)?;
+    for (idx, body) in net.layers.iter_mut().enumerate() {
+        for (suffix, mut parameter) in body.named_parameters() {
+            copied += load_parameter(
+                &header,
+                &raw[data_start..],
+                &format!("node{idx}.{suffix}"),
+                &mut parameter,
+            )?;
+        }
     }
     for (node, ports) in net.port_projections.iter_mut().enumerate() {
         for (port, proj) in ports.iter_mut().enumerate() {
@@ -199,6 +215,21 @@ pub fn load_safetensors(net: &mut Network, path: &Path) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Copy one fully named parameter from the header. Returns `1` so the caller can
+/// verify coverage against [`Network::parameters`](flodl::nn::Module::parameters).
+fn load_parameter(
+    header: &serde_json::Map<String, serde_json::Value>,
+    data: &[u8],
+    name: &str,
+    parameter: &mut Parameter,
+) -> Result<usize> {
+    let entry = header
+        .get(name)
+        .ok_or_else(|| TensorError::new(&format!("safetensors missing {name}")))?;
+    copy_entry(entry, data, &mut parameter.variable)?;
+    Ok(1)
 }
 
 /// Copy one Linear's weight (+ bias when the layer has one) from the header.
@@ -341,7 +372,8 @@ mod tests {
         //    verify parameters are byte-identical to the exported ones.
         let mut net2 = Network::build(&graph, flodl::tensor::Device::CPU).unwrap();
         load_safetensors(&mut net2, &path).unwrap();
-        for (l1, l2) in net.layers.iter().zip(net2.layers.iter()) {
+        for (b1, b2) in net.layers.iter().zip(net2.layers.iter()) {
+            let (l1, l2) = (b1.as_linear().unwrap(), b2.as_linear().unwrap());
             assert_eq!(
                 l1.weight.variable.data().to_blob().unwrap(),
                 l2.weight.variable.data().to_blob().unwrap()
@@ -373,6 +405,88 @@ mod tests {
         graph.refresh_labels();
         graph.finalize();
         graph
+    }
+
+    /// Input embedding → attention hidden (with a width adapter) → output.
+    fn mixed_body_topo() -> Topology {
+        use crate::graph::node::NodeBodyGene;
+        use crate::graph::topology::{Connection, Port, TopologyOptions};
+
+        let opts = TopologyOptions {
+            input_dim: Some(8),
+            output_dim: Some(4),
+            seq_len: Some(4),
+            embedding_dim: Some(8),
+            ..Default::default()
+        };
+        let mut graph = Topology::new(11, Some(opts));
+        graph.nodes.push(Node::new_input(0, 1));
+        graph.nodes[0].body = NodeBodyGene::Embedding { dim: 8 };
+        let mut hidden = Node::new_hidden(1, 1, 1);
+        hidden.hidden_dim = Some(4);
+        hidden.body = NodeBodyGene::Attn { heads: 1 };
+        graph.nodes.push(hidden);
+        graph.nodes.push(Node::new_output(2, 1, 1));
+        graph.connections.push(Connection {
+            from: Port { node: 0, index: 0 },
+            to: Port { node: 1, index: 0 },
+        });
+        graph.connections.push(Connection {
+            from: Port { node: 1, index: 0 },
+            to: Port { node: 2, index: 0 },
+        });
+        graph.refresh_labels();
+        graph.finalize();
+        graph
+    }
+
+    #[test]
+    fn safetensors_roundtrip_includes_attention_and_embedding_bodies() {
+        use flodl::nn::Module;
+
+        let graph = mixed_body_topo();
+        let net = Network::build(&graph, flodl::tensor::Device::CPU).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "gras_st_body_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mixed.safetensors");
+        let expected = net.parameters().len();
+
+        export_safetensors(&net, &path).unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        let hdr_len = u64::from_le_bytes(raw[..8].try_into().unwrap()) as usize;
+        let header: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(&raw[8..8 + hdr_len]).unwrap();
+        assert_eq!(header.len(), expected, "one entry per parameter tensor");
+        for name in [
+            "node0.embedding.weight",
+            "node1.attn.proj.weight",
+            "node1.attn.proj.bias",
+            "node1.attn.q_proj.weight",
+            "node1.attn.out_proj.bias",
+        ] {
+            assert!(
+                header.contains_key(name),
+                "missing {name}: {:?}",
+                header.keys()
+            );
+        }
+
+        let mut net2 = Network::build(&graph, flodl::tensor::Device::CPU).unwrap();
+        load_safetensors(&mut net2, &path).unwrap();
+        for (a, b) in net.parameters().iter().zip(net2.parameters().iter()) {
+            assert_eq!(
+                a.variable.data().to_blob().unwrap(),
+                b.variable.data().to_blob().unwrap(),
+                "parameter mismatch after body round-trip"
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

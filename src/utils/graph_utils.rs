@@ -1,6 +1,6 @@
 //! Graph diagnostic utilities — shared helpers over raw node/connection data.
 
-use crate::graph::node::{Activation, Node, NodeKind};
+use crate::graph::node::{Activation, Node, NodeBodyGene, NodeKind};
 use crate::graph::topology::{Connection, KindCounts, Port, Topology};
 
 /// Hidden nodes that take a recurrence pass: the gene must be ON and the node's own input
@@ -20,6 +20,40 @@ pub(crate) fn looping_nodes(graph: &Topology) -> Vec<(usize, usize)> {
         .filter(|(i, d)| d.0 == d.1 && graph.nodes[*i].kind == NodeKind::Hidden)
         .map(|(i, d)| (i, d.1))
         .collect()
+}
+
+/// The head count of an attention body, or `None` for the historical linear one.
+///
+/// eli5: the body gene is `Linear` or `Attn { heads }`. Every surface that DRAWS a
+/// node asks this, so a box, a hexagon and a table cell can never disagree about
+/// which nodes run attention.
+pub(crate) fn attn_heads(node: &Node) -> Option<usize> {
+    match node.body {
+        NodeBodyGene::Linear | NodeBodyGene::Embedding { .. } => None,
+        NodeBodyGene::Attn { heads } => Some(heads),
+    }
+}
+
+/// The table width of an embedding body, or `None` for every other body.
+///
+/// eli5: the third body channel. A diagram asks this to draw a table box and
+/// print `emb→d` instead of `lin`, so the three kinds can never be confused.
+pub(crate) fn embedding_dim(node: &Node) -> Option<usize> {
+    node.body.embedding_dim()
+}
+
+/// The body gene as the one word a diagram label prints: `lin`, or `attn×4`.
+///
+/// eli5: `lin` is the plain `x·Wᵀ + b` layer every net used before the gene
+/// existed, so a linear-only diagram reads exactly as it always did.
+pub(crate) fn body_label(node: &Node) -> String {
+    if let Some(dim) = embedding_dim(node) {
+        return format!("emb→{dim}");
+    }
+    match attn_heads(node) {
+        None => "lin".to_string(),
+        Some(heads) => format!("attn×{heads}"),
+    }
 }
 
 /// Per node, per input port, the ONE source port feeding it — the wiring model is one wire per

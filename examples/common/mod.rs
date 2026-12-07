@@ -35,6 +35,34 @@ pub const MUTATION_TURNOVER: f32 = 0.005;
 /// Steps between population checkpoints — the era rotation and the CSV flush ride this.
 pub const CHECKPOINT_EVERY: usize = 50;
 
+/// The trainer-side half of the CLI: knobs a `TabularStep`/`RlStep` reads, never the
+/// engine's `RaceConfig`. Kept out of [`EngineArgs`] on purpose — that struct's test
+/// asserts every field reaches the built config, and the optimizer is the TRAINER's
+/// choice, recorded in `engine.json`'s `"trainer"` blob rather than in the engine
+/// config, so a resume that changes it is caught by the trainer diff instead.
+#[derive(Args, Debug)]
+pub struct TrainerArgs {
+    /// Optimizer every net's trainer is built with. Adam/AdamW/NAdam/RAdam keep two
+    /// moments per weight (8 B), SGD/RMSprop/Adagrad keep one buffer (4 B) — at `--pop`
+    /// scale that difference is `pop × params × 4 B`, and `--save-optim` writes it to disk.
+    #[arg(
+        long,
+        value_name = "NAME",
+        value_parser = clap::builder::PossibleValuesParser::new(gras::trainer::OptimizerKind::NAMES),
+        default_value = "adam",
+        help_heading = "Train"
+    )]
+    pub optimizer: String,
+}
+
+impl TrainerArgs {
+    /// The `--optimizer` name as a typed kind. `clap` already restricts the value, so
+    /// the fallback covers only the impossible case.
+    pub fn kind(&self) -> gras::trainer::OptimizerKind {
+        gras::trainer::OptimizerKind::parse(&self.optimizer).unwrap_or_default()
+    }
+}
+
 /// Every engine knob the two examples agree on — same flag, same `#[arg]`, same default.
 ///
 /// `Cli` derefs to this, so an example body keeps reading `cli.ticket_p_min` and never
@@ -473,7 +501,7 @@ pub struct EngineArgs {
     )]
     pub trace_file: bool,
 
-    /// Write each net's optimizer state (Adam moments) beside its weights, so `--resume` restores them exactly.
+    /// Write each net's optimizer state (moments, or the single accumulator `--optimizer` picks) beside its weights, so `--resume` restores them exactly.
     #[arg(
         long,
         value_name = "BOOL",
