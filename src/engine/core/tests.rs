@@ -1318,6 +1318,37 @@ fn a_child_is_as_old_as_its_lineage() {
 }
 
 #[test]
+fn a_random_child_draws_the_runs_body_gene() {
+    // Regression: the immigrant path used to draw width/activation/combine/
+    // standardize but never the body, so every `random@N` child stayed Linear
+    // even under `--body-pool attn`.
+    let dir = std::env::temp_dir().join("race_child_body_gene");
+    let mut engine = seed_two_parents(&dir, 33);
+    engine.config.topology.body_pool = vec!["attn".to_string()];
+    engine.config.topology.heads_pool = vec![2];
+    engine.config.topology.hidden_dim_pool = Some(4..=4);
+    engine.config.topology.hidden_dim_stride = 1;
+    engine.config.topology.options.seq_len = Some(4);
+
+    let child = engine.random_child(7, 0).unwrap();
+    let topo = child.state.topology().unwrap();
+    let hidden: Vec<_> = topo
+        .nodes
+        .iter()
+        .filter(|n| n.kind == crate::graph::node::NodeKind::Hidden)
+        .collect();
+    assert!(!hidden.is_empty(), "the draw produced no hidden nodes");
+    for node in hidden {
+        assert_eq!(
+            node.body,
+            crate::graph::node::NodeBodyGene::Attn { heads: 2 },
+            "the immigrant body must come from the run's pool"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_immigrant_path_never_carries_the_mut_suffix() {
     // The mutation roll belongs to the CROSSOVER branch only: the exploit path may
     // get a perturbation; the immigrant path never carries the '+mut' suffix.

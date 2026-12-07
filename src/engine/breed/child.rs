@@ -1147,6 +1147,14 @@ impl CoreEngine {
                 node.activation = activation[rng.usize(0..activation.len())];
                 node.combine_op = Some(combine[rng.usize(0..combine.len())]);
                 node.standardize = Some(standardize[rng.usize(0..standardize.len())]);
+                // BODY gene, drawn AFTER the width it must fit (attention's head
+                // split depends on it). `draw_body_gene` consumes no rng for a
+                // linear-only pool, so every pre-attention run still replays.
+                node.body = crate::engine::founding::pool::draw_body_gene(
+                    &self.config,
+                    node.hidden_dim.unwrap_or(0),
+                    &mut rng,
+                );
             }
         }
         graph.refresh_labels();
