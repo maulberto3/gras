@@ -206,6 +206,23 @@ impl AttnBody {
         out
     }
 
+    /// Every parameter under a node-relative name, matching [`Self::parameters`] order.
+    ///
+    /// The adapter is named `attn.proj.*`; the four core projections keep flodl's
+    /// `q_proj` / `k_proj` / `v_proj` / `out_proj` names.
+    pub fn named_parameters(&self) -> Vec<(String, Parameter)> {
+        let mut out = Vec::new();
+        if let Some(proj) = &self.proj {
+            for p in proj.parameters() {
+                out.push((format!("attn.proj.{}", p.name), p));
+            }
+        }
+        for p in self.attn.parameters() {
+            out.push((format!("attn.{}", p.name), p));
+        }
+        out
+    }
+
     /// Total learnable elements — `4d² + 4d` at width `d`, plus `in·d + d` when the
     /// input width differs; rope adds none.
     pub fn n_params(&self) -> usize {

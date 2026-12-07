@@ -81,6 +81,22 @@ impl NodeBody {
         }
     }
 
+    /// The same tensors, named relative to their node (e.g. `weight`, `attn.q_proj.weight`).
+    /// The order matches [`Self::parameters`], so export and import walk one list.
+    pub fn named_parameters(&self) -> Vec<(String, Parameter)> {
+        match self {
+            NodeBody::Linear(layer) => layer
+                .parameters()
+                .into_iter()
+                .map(|p| (p.name.clone(), p))
+                .collect(),
+            NodeBody::Attn(body) => body.named_parameters(),
+            NodeBody::Embedding(body) => {
+                vec![("embedding.weight".to_string(), body.table.clone())]
+            }
+        }
+    }
+
     /// Precision the weights are stored at — the net's dtype, read off a body.
     pub fn dtype(&self) -> DType {
         match self {
