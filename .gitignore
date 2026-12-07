@@ -81,6 +81,7 @@ examples/main.rs
 /examples/*
 !/examples/cartpole/
 !/examples/common/
+!/examples/attn/
 !/examples/cartpole.rs
 !/examples/mnist.rs
 !/examples/transformer.rs
