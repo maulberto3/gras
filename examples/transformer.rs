@@ -49,6 +49,12 @@ const DEFAULT_HIDDEN_MIN: usize = 2;
 /// See [`DEFAULT_HIDDEN_MIN`].
 const DEFAULT_HIDDEN_MAX: usize = 15;
 
+/// Text the champion continues by default: a real README sentence, long enough to
+/// show whether the model learned words rather than just a capital letter. `--prompt`
+/// accepts any string, so this is a starting point, not a limit.
+const DEFAULT_PROMPT: &str =
+    "**Neuroevolution for Rust** — evolve the architecture while gradient descent";
+
 /// Stop bar when the run ranks on token accuracy. A bar nothing reaches never fires;
 /// the patience window still ends a plateau.
 const DEFAULT_STOP_ACCURACY: f32 = 0.5;
@@ -240,8 +246,14 @@ struct Cli {
     #[arg(long, value_name = "N", default_value_t = 240, help_heading = "Inference")]
     generate: usize,
 
-    /// Text the champion continues. Its last `--seq-len` characters are the window.
-    #[arg(long, value_name = "TEXT", default_value = "The ", help_heading = "Inference")]
+    /// Text the champion continues. Its last `--seq-len` characters are the window;
+    /// any length works, and the card also shows what the corpus says next.
+    #[arg(
+        long,
+        value_name = "TEXT",
+        default_value = DEFAULT_PROMPT,
+        help_heading = "Inference"
+    )]
     prompt: String,
 }
 
@@ -250,6 +262,23 @@ impl std::ops::Deref for Cli {
     fn deref(&self) -> &common::EngineArgs {
         &self.engine
     }
+}
+
+/// The corpus text that follows `prompt` for `chars` characters, or a note when the
+/// prompt is not in the corpus. Last occurrence wins, because "The " appears everywhere
+/// and the end of the file is the least surprising anchor.
+fn corpus_continuation(corpus: &str, prompt: &str, chars: usize) -> String {
+    let Some(start) = corpus.rfind(prompt).map(|i| i + prompt.len()) else {
+        return "(prompt not found in corpus)".to_string();
+    };
+    if chars == 0 {
+        return String::new();
+    }
+    corpus[start..]
+        .chars()
+        .take(chars)
+        .collect::<String>()
+        .replace('\n', " ↵ ")
 }
 
 fn main() {
@@ -396,10 +425,16 @@ fn main() {
             Ok(text) => {
                 // A table cell is one line, so a generated newline is printed as ` ↵ `
                 // rather than breaking the frame.
+                // eli5: the generated card is only useful if there is something to
+                // compare it to, so the same number of characters that follow the prompt
+                // in the corpus sit beside the model's continuation.
+                let corpus = std::fs::read_to_string(&cli.corpus).unwrap_or_default();
+                let expected = corpus_continuation(&corpus, &cli.prompt, cli.generate);
                 let body = cfy::kv(&[
                     ("prompt".to_string(), cli.prompt.clone()),
                     ("chars".to_string(), cli.generate.to_string()),
                     ("continuation".to_string(), text.replace('\n', " ↵ ")),
+                    ("next in corpus".to_string(), expected),
                 ]);
                 println!(
                     "{}",
