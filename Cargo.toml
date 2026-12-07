@@ -21,6 +21,7 @@ authors = ["Mauricio Maroto <maulberto3@hotmail.com>"]
 include = [
     "/src/**",
     "/examples/mnist.rs",
+    "/examples/attn/*.rs",
     "/examples/cartpole.rs",
     "/examples/cartpole/tests.rs",
     "/examples/python/*.py",
@@ -77,6 +78,55 @@ debug = true
 [profile.bench]
 inherits = "release"
 debug = true
+
+# The `HiddenAttn` ladder lives in one folder, `examples/attn/`, one file per
+# rung. Cargo only auto-discovers `examples/*.rs` and `examples/*/main.rs`, so
+# each file is named here. Two rules keep the ladder readable:
+#
+#   1. the FILE starts with its rung number (`1_rope.rs`), so `ls examples/attn`
+#      shows the reading order without opening anything;
+#   2. the example NAME is `attn_<same number>_<same word>`, a valid crate name
+#      (crate names cannot start with a digit) that still sorts in order under
+#      `cargo run --example attn`.
+#
+# Rungs `0a`/`0b` are context, not practice: `0a` is the GPT we are aiming at,
+# written straight on flodl; `0b` is the best sequence model gras can express
+# today. Rungs 1-6 are the ladder itself.
+[[example]]
+name = "attn_0a_flodl_gpt"
+path = "examples/attn/0a_flodl_gpt.rs"
+
+[[example]]
+name = "attn_0b_char_lm"
+path = "examples/attn/0b_char_lm_window.rs"
+
+[[example]]
+name = "attn_1_rope"
+path = "examples/attn/1_rope.rs"
+
+[[example]]
+name = "attn_2_forward"
+path = "examples/attn/2_forward.rs"
+
+[[example]]
+name = "attn_3_causal"
+path = "examples/attn/3_causal.rs"
+
+[[example]]
+name = "attn_4_block"
+path = "examples/attn/4_block.rs"
+
+[[example]]
+name = "attn_5_graph"
+path = "examples/attn/5_graph.rs"
+
+[[example]]
+name = "attn_6_lm"
+path = "examples/attn/6_lm.rs"
+
+[[example]]
+name = "attn_7_seq_cache"
+path = "examples/attn/7_seq_cache.rs"
 
 # Dependency-free benchmark (harness = false, manual timing).
 [[bench]]
