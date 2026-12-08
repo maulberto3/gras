@@ -75,11 +75,12 @@ pub use utils::tabular_data::{
     save_dataset_as, save_tensor,
 };
 
-// ── sequence data (char vocabulary + cached token windows) ──────────
+// ── sequence data (char vocabulary + cached text segments) ──────────
 pub use utils::seq_data::{
-    InputForm, SeqCache, Vocab, WindowSpec, build_or_load as build_or_load_seq_cache,
+    InputForm, SeqCache, TextSegmentSpec, Vocab, build_or_load as build_or_load_seq_cache,
     build_or_load_with as build_or_load_seq_cache_with, cache_key, generate_text, load_cache,
-    load_tokens, windows as token_windows, windows_with as token_windows_with,
+    load_tokens, text_segments as token_text_segments,
+    text_segments_with as token_text_segments_with,
 };
 
 // ── scoring helpers ──────────────────────────────────────────────────

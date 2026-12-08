@@ -1,9 +1,9 @@
-//! `transformer` — the language-model race. A corpus becomes cached token windows,
+//! `transformer` — the language-model race. A corpus becomes cached text segments,
 //! and the engine races nets that predict the next character.
 //!
 //! eli5: every other example starts from numbers someone else prepared. This one
 //! starts from TEXT: it learns the alphabet, cuts the text into fixed-length
-//! windows, caches them, and then runs the ordinary `TabularEngine` over that
+//! segments, caches them, and then runs the ordinary `TabularEngine` over that
 //! cache. Nothing about the engine is special-cased for language — the only
 //! differences are the data shape, the loss, and the width.
 //!
@@ -22,27 +22,35 @@ use std::path::PathBuf;
 use gras::prelude::*;
 use gras::utils::cfy;
 use gras::{
-    InputForm, NlpTrainer, WindowSpec, build_or_load_seq_cache_with, generate_text,
+    InputForm, NlpTrainer, TextSegmentSpec, build_or_load_seq_cache_with, generate_text,
     next_token_accuracy, next_token_nll,
 };
 
 /// The crate's own README — real English prose, no download, no licence question.
 const DEFAULT_CORPUS: &str = "README.md";
 
-/// Where the cached windows live. Each `T`/window count gets its own hashed folder.
+/// Where the cached text segments live. Each `T`/segment count gets its own hashed folder.
 const DEFAULT_CACHE_DIR: &str = "data/attn";
 
-/// Characters of context per window. Also the time axis every attn table is built for.
+/// Characters of context per segment. Also the time axis every attn table is built for.
 const DEFAULT_SEQ_LEN: usize = 64;
 
-/// Rows cached. Windows are drawn across the corpus, not one per position.
-const DEFAULT_WINDOWS: usize = 1024;
+/// Rows cached. Segments are drawn across the corpus, not one per position.
+const DEFAULT_TEXT_SEGMENTS: usize = 1024;
 
 /// The run's name in `engine.json` (informational).
 const RUN_NAME: &str = "transformer";
 
 /// Embedding width the Input node is born with. `--emb 0` turns the table off.
 const DEFAULT_EMB_DIM: usize = 32;
+
+/// The `NlpTrainer`'s own defaults, mirrored here so `--help` states the numbers a run uses.
+/// eli5: lr comes from the crate's `DEFAULT_LR`; clip and both batch sizes are
+/// `TabularTrainer::default()`'s, which `NlpTrainer` inherits untouched.
+const DEFAULT_LEARNING_RATE: f32 = gras::utils::training::DEFAULT_LR;
+const DEFAULT_GRAD_CLIP: f32 = 1.0;
+const DEFAULT_BATCH_SIZE: usize = 16;
+const DEFAULT_EVAL_BATCH_SIZE: usize = 16;
 
 /// Hidden nodes per net — the same range MNIST runs, so both examples search alike.
 const DEFAULT_HIDDEN_MIN: usize = 2;
@@ -98,13 +106,18 @@ struct Cli {
     #[arg(long, value_name = "PATH", default_value = DEFAULT_CORPUS, help_heading = "Data")]
     corpus: PathBuf,
 
-    /// Characters of context per training window (the model's maximum time axis).
+    /// Characters of context per training segment (the model's maximum time axis).
     #[arg(long, value_name = "T", default_value_t = DEFAULT_SEQ_LEN, help_heading = "Data")]
     seq_len: usize,
 
-    /// How many windows to cut. More windows = more signal and a bigger cache.
-    #[arg(long, value_name = "N", default_value_t = DEFAULT_WINDOWS, help_heading = "Data")]
-    windows: usize,
+    /// How many text segments to cut. More segments = more signal and a bigger cache.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = DEFAULT_TEXT_SEGMENTS,
+        help_heading = "Data"
+    )]
+    text_segments: usize,
 
     /// Root of the sequence cache (a hashed subfolder is created per knob set).
     #[arg(long, value_name = "DIR", default_value = DEFAULT_CACHE_DIR, help_heading = "Data")]
@@ -147,6 +160,42 @@ struct Cli {
         help_heading = "Model (NLP)"
     )]
     heads_pool: Vec<usize>,
+
+    /// Adam step size the trainer is built with.
+    #[arg(
+        long,
+        value_name = "F32",
+        default_value_t = DEFAULT_LEARNING_RATE,
+        help_heading = "Model (NLP)"
+    )]
+    lr: f32,
+
+    /// Gradient-norm clip before the optimizer step; 0 disables it.
+    #[arg(
+        long,
+        value_name = "F32",
+        default_value_t = DEFAULT_GRAD_CLIP,
+        help_heading = "Model (NLP)"
+    )]
+    grad_clip: f32,
+
+    /// Text segments per TRAIN batch.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = DEFAULT_BATCH_SIZE,
+        help_heading = "Model (NLP)"
+    )]
+    batch_size: usize,
+
+    /// Text segments per EVAL batch — the ranking signal; raising it refines fitness (more positions per reading).
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = DEFAULT_EVAL_BATCH_SIZE,
+        help_heading = "Model (NLP)"
+    )]
+    eval_batch_size: usize,
 
     /// Hidden nodes per net: the lower sampling bound.
     #[arg(
@@ -325,12 +374,12 @@ fn main() {
     let cli = <Cli as clap::Parser>::parse();
     let log_level = common::init_logging(&cli.log_level);
 
-    // STEP 1 — data: corpus → vocabulary → cached `[n, T, V]` (or `[n, T]` ids) windows.
+    // STEP 1 — data: corpus → vocabulary → cached `[n, T, V]` (or `[n, T]` ids) segments.
     // eli5: the cache is keyed by the corpus and the knobs, so a rerun is a disk
     // read; changing `T` gets a different folder instead of stale tensors.
-    let spec = WindowSpec {
+    let spec = TextSegmentSpec {
         seq_len: cli.seq_len,
-        windows: cli.windows,
+        text_segments: cli.text_segments,
     };
     // eli5: an embedding net reads ids, a Linear Input node reads one-hot rows, so
     // the cache's input shape follows the body — the two never share a folder.
@@ -346,7 +395,7 @@ fn main() {
     };
     let vocab_size = cache.vocab.len();
     println!(
-        "Corpus: {} → {} tokens, V={}, windows {:?}{}",
+        "Corpus: {} → {} tokens, V={}, segments {:?}{}",
         cli.corpus.display(),
         gras::load_tokens(&cache.dir).map(|t| t.len()).unwrap_or(0),
         vocab_size,
@@ -367,7 +416,12 @@ fn main() {
         _ => Fitness::maximize("token_accuracy", next_token_accuracy),
     };
     let direction = fitness.direction();
-    let trainer = NlpTrainer::new().with_optimizer(cli.train.kind());
+    let trainer = NlpTrainer::new()
+        .with_learning_rate(cli.lr)
+        .with_grad_clip(cli.grad_clip)
+        .with_batch_size(cli.batch_size)
+        .with_eval_batch_size(cli.eval_batch_size)
+        .with_optimizer(cli.train.kind());
 
     // STOP 2 of 3: the bar. `None` resolves to the fitness's own default, so a switch
     // from accuracy to loss does not leave an accuracy bar behind.

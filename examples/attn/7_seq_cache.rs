@@ -1,7 +1,7 @@
 //! Rung 7 — the sequence cache, end to end, with nothing to download.
 //!
 //! eli5: this is the first runnable thing in the attention work. It writes a
-//! small text file, turns it into `[windows, time, vocab]` tensors, caches them
+//! small text file, turns it into `[segments, time, vocab]` tensors, caches them
 //! under a key, and loads the cache a second time to show the difference
 //! between "built" and "read". No model is trained here — the only score is
 //! what blind guessing costs, which is `ln(vocab_size)`.
@@ -10,7 +10,7 @@ use std::fs;
 
 use gras::flodl::Tensor;
 use gras::{
-    Device, Variable, Vocab, WindowSpec, build_or_load_seq_cache, load_tokens, next_token_nll,
+    Device, TextSegmentSpec, Variable, Vocab, build_or_load_seq_cache, load_tokens, next_token_nll,
 };
 
 /// Fallback corpus when no path is given: the crate's own README, so the demo
@@ -30,10 +30,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| std::path::PathBuf::from(DEFAULT_CORPUS));
 
     // eli5: T=32 is enough context for "the model could see a few words", and
-    // 256 windows is a real-sized cache rather than a toy one.
-    let spec = WindowSpec {
+    // 256 text segments is a real-sized cache rather than a toy one.
+    let spec = TextSegmentSpec {
         seq_len: 32,
-        windows: 256,
+        text_segments: 256,
     };
 
     // ── first call: builds ────────────────────────────────────────────────
@@ -60,7 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         first.dataset.targets.dtype()
     );
     println!(
-        "built      {} (true = this call cut the windows)",
+        "built      {} (true = this call cut the segments)",
         first.rebuilt
     );
 
@@ -89,9 +89,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // ── a different context is a different key ────────────────────────────
-    let longer = WindowSpec {
+    let longer = TextSegmentSpec {
         seq_len: 64,
-        windows: 256,
+        text_segments: 256,
     };
     let other = build_or_load_seq_cache(&corpus_path, &root.join("attn"), longer)?;
     println!(
@@ -100,14 +100,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         other.dir.file_name().unwrap().to_string_lossy()
     );
 
-    // eli5: show one window as text, so the shift is visible rather than asserted.
+    // eli5: show one text segment, so the shift is visible rather than asserted.
     let tokens = load_tokens(&first.dir)?;
-    // eli5: mid-corpus, so the window is prose rather than the markdown header.
+    // eli5: mid-corpus, so the segment is prose rather than the markdown header.
     let start = tokens.len() / 2;
     let read: Vec<usize> = tokens[start..start + spec.seq_len].to_vec();
     let answer: Vec<usize> = tokens[start + 1..start + spec.seq_len + 1].to_vec();
     println!(
-        "window     {:?} → {:?}",
+        "segment    {:?} → {:?}",
         first.vocab.decode(&read),
         first.vocab.decode(&answer)
     );
