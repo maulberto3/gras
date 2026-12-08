@@ -20,12 +20,12 @@ pub(crate) fn fit_column(mean_type: crate::engine::config::MeanType) -> &'static
         crate::engine::config::MeanType::Median => COL_FIT_MEDIAN,
     }
 }
-/// The net's held-out LOSS, printed immediately right of `fit (F)`: `F` is the number the race
-/// RANKED, `L` the number the trainer MINIMIZED. They are the same quantity on a loss-fitness
-/// run (NLP), and different on an accuracy-fitness one (MNIST: accuracy vs cross-entropy).
+/// The net's held-out LOSS, printed immediately LEFT of `fit (F)`: `L` is the number the trainer
+/// MINIMIZED, `F` the number the race RANKED. They are the same quantity on a loss-fitness run
+/// (NLP), and different on an accuracy-fitness one (MNIST: accuracy vs cross-entropy).
 pub(crate) const COL_LOSS: &str = "loss (L)";
 
-/// The whole-run TREND, printed immediately right of `loss (L)`: `F` says where the net is now,
+/// The whole-run TREND, printed immediately right of `fit (F)`: `F` says where the net is now,
 /// `S` says which way it has been moving.
 pub(crate) const COL_SLOPE: &str = "slope (S)";
 
@@ -154,7 +154,7 @@ pub(crate) fn printed_columns(
         .collect()
 }
 
-/// The fixed left-hand columns of the stop-time table, in NARRATIVE order: what the net IS (`#`, `hash`, `origin`, census) → how it is RANKED (`fit (F)`, its whole-run…
+/// The fixed left-hand columns of the stop-time table, in NARRATIVE order: what the net IS (`#`, `hash`, `origin`, census) → what it was TRAINED against (`loss (L)`) → how it is RANKED (`fit (F)`, its whole-run…
 pub(crate) const STOP_HEADER_FIXED: &[&str] = &[
     "#",
     "hash",
@@ -171,13 +171,13 @@ pub(crate) const STOP_HEADER_FIXED: &[&str] = &[
     COL_MASK,
     "wires",
     "width",
+    // The trainer's own held-out loss sits immediately left of the ranking score it is NOT: `L`
+    // answers "what did the optimizer minimize", `F` "what did the race sort on".
+    COL_LOSS,
     // The word AND its letter, so a legend equation can be read straight off the row; the DERIVED column is named by the value it produces (`ticket`).
     COL_FIT,
-    // The trainer's own held-out loss sits beside the ranking score it is NOT: `F` answers
-    // "what did the race sort on", `L` "what did the optimizer minimize".
-    COL_LOSS,
-    // The trend sits immediately right: `F` is the level the field ranked on, `S` the direction
-    // its own readings have been going — the second thing a reader wants…
+    // The trend sits immediately right of `F`: `F` is the level the field ranked on, `S` the
+    // direction its own readings have been going — the second thing a reader wants…
     COL_SLOPE,
     // ── the coin's own arithmetic, in the order it runs ── `fit minmax (Fm⁺)` = this net's `fit
     // (F)` as a 0..1 place in the last field (the tilt already applied: `1` = the end that earns),
@@ -336,14 +336,7 @@ pub(crate) fn stop_legend_rows(ctx: &LegendCtx<'_>) -> Vec<(String, String)> {
             "`A = clock − born + 1`: clocks lived, birth clock included — the clocks there were to take a ticket in"
                 .to_string(),
         ),
-        // ── how it is RANKED ────────────────────────────────────────────
-        (
-            fit_column(ctx.mean_type).to_string(),
-            format!(
-                "`F` = {family} over the last `n = min(B, K)` readings, K = {}; `selection_metrics` terms are added. No spread charge",
-                ctx.window
-            ),
-        ),
+        // ── what it was TRAINED against, then how it is RANKED ───────────
         (
             COL_LOSS.to_string(),
             match &ctx.loss_label {
@@ -353,6 +346,13 @@ pub(crate) fn stop_legend_rows(ctx: &LegendCtx<'_>) -> Vec<(String, String)> {
                 None => "`L`: the trainer's held-out loss on this net's LAST graded clock — report-only, never ranked; `na` = the scheme reports no eval loss"
                     .to_string(),
             },
+        ),
+        (
+            fit_column(ctx.mean_type).to_string(),
+            format!(
+                "`F` = {family} over the last `n = min(B, K)` readings, K = {}; `selection_metrics` terms are added. No spread charge",
+                ctx.window
+            ),
         ),
         (
             COL_SLOPE.to_string(),
@@ -553,14 +553,14 @@ mod stop_legend_tests {
         );
     }
 
-    /// `L` sits immediately right of `F`, `S` immediately right of `L`, and `A` immediately
+    /// `L` sits immediately left of `F`, `S` immediately right of `F`, and `A` immediately
     /// right of the ticket: the placements the row's left-to-right reading depends on.
     #[test]
-    pub(crate) fn loss_sits_between_fit_and_slope_and_age_right_of_the_ticket() {
+    pub(crate) fn loss_sits_left_of_fit_and_slope_right_of_it_and_age_right_of_the_ticket() {
         let cols = printed_columns(true, true, true);
         let at = |c: &str| cols.iter().position(|x| *x == c).expect(c);
-        assert_eq!(at(COL_LOSS), at(COL_FIT) + 1, "{cols:?}");
-        assert_eq!(at(COL_SLOPE), at(COL_LOSS) + 1, "{cols:?}");
+        assert_eq!(at(COL_LOSS), at(COL_FIT) - 1, "{cols:?}");
+        assert_eq!(at(COL_SLOPE), at(COL_FIT) + 1, "{cols:?}");
         assert_eq!(at(COL_FIT_MINMAX), at(COL_SLOPE) + 1, "{cols:?}");
         assert_eq!(at(COL_AGE), at(COL_TICKET) + 1, "{cols:?}");
         // The column is dynamic: no supervised loss reported means no column.
@@ -572,8 +572,8 @@ mod stop_legend_tests {
         let rows = stop_legend_rows(&ctx());
         let keys: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
         let k = |c: &str| keys.iter().position(|x| *x == c).expect(c);
-        assert_eq!(k(COL_LOSS), k(fit_column(ctx().mean_type)) + 1, "{keys:?}");
-        assert_eq!(k(COL_SLOPE), k(COL_LOSS) + 1, "{keys:?}");
+        assert_eq!(k(COL_LOSS), k(fit_column(ctx().mean_type)) - 1, "{keys:?}");
+        assert_eq!(k(COL_SLOPE), k(fit_column(ctx().mean_type)) + 1, "{keys:?}");
         assert_eq!(k(COL_AGE), k(ticket_column(ctx().legs)) + 1, "{keys:?}");
     }
 
