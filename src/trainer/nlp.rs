@@ -60,6 +60,28 @@ impl NlpTrainer {
             inner: inner.with_grad_clip(clip),
         }
     }
+
+    /// Rows per TRAIN batch, drawn from the engine's shared stream.
+    ///
+    /// eli5: one row is one text segment, so this is how many segments one
+    /// update reads — the training-cost knob, not the scoring one.
+    pub fn with_batch_size(self, size: usize) -> Self {
+        let Self { inner } = self;
+        Self {
+            inner: inner.with_batch_size(size),
+        }
+    }
+
+    /// Rows per EVAL batch — the ranking signal.
+    ///
+    /// eli5: `next_token_accuracy` divides hits by `batch × time`, so raising
+    /// this refines every fitness reading (and makes ties between nets rarer).
+    pub fn with_eval_batch_size(self, size: usize) -> Self {
+        let Self { inner } = self;
+        Self {
+            inner: inner.with_eval_batch_size(size),
+        }
+    }
 }
 
 impl Default for NlpTrainer {

@@ -113,6 +113,42 @@ const LABEL_SMOOTHING: f32 = 0.1;
 /// explores hard and a strong net is barely disturbed.
 const JITTER_SCALE: f32 = 0.3;
 
+/// The `Model (tabular)` recipe: how far one update moves and how much data one pass reads.
+///
+/// eli5: the constants above are the defaults, and every field is also a flag — retuning a
+/// race does not mean editing this file. `Default` IS those constants, so the wiring test
+/// can assert the recorded blob against them.
+#[derive(Clone, Copy, Debug)]
+struct TrainKnobs {
+    learning_rate: f32,
+    grad_clip: f32,
+    batch_size: usize,
+    eval_batch_size: usize,
+}
+
+impl Default for TrainKnobs {
+    fn default() -> Self {
+        Self {
+            learning_rate: LEARNING_RATE,
+            grad_clip: GRAD_CLIP,
+            batch_size: BATCH_SIZE,
+            eval_batch_size: EVAL_BATCH_SIZE,
+        }
+    }
+}
+
+impl TrainKnobs {
+    /// The `Model (tabular)` flags as one recipe.
+    fn from_cli(cli: &Cli) -> Self {
+        Self {
+            learning_rate: cli.lr,
+            grad_clip: cli.grad_clip,
+            batch_size: cli.batch_size,
+            eval_batch_size: cli.eval_batch_size,
+        }
+    }
+}
+
 /// The crate's `TabularStep` over MNIST at this example's knobs.
 struct MnistTrainer {
     loss_fn: gras::trainer::BoxedLossFn,
@@ -130,16 +166,21 @@ struct MnistTrainer {
 }
 
 impl MnistTrainer {
-    fn new(smoothing: f32, challenge_prob: f32, optimizer: gras::trainer::OptimizerKind) -> Self {
+    fn new(
+        smoothing: f32,
+        challenge_prob: f32,
+        optimizer: gras::trainer::OptimizerKind,
+        knobs: TrainKnobs,
+    ) -> Self {
         Self {
             loss_fn: Box::new(move |pred: &Variable, y: &Variable| {
                 score::label_smoothing_cross_entropy_loss(pred, y, smoothing)
             }),
-            learning_rate: LEARNING_RATE,
+            learning_rate: knobs.learning_rate,
             optimizer,
-            grad_clip: GRAD_CLIP,
-            train_batch: BATCH_SIZE,
-            eval_batch: EVAL_BATCH_SIZE,
+            grad_clip: knobs.grad_clip,
+            train_batch: knobs.batch_size,
+            eval_batch: knobs.eval_batch_size,
             smoothing,
             last_accuracy: 0.0,
             challenge_prob,
@@ -346,6 +387,36 @@ struct Cli {
     )]
     challenge_prob: f32,
 
+    /// Adam step size for every net's optimizer.
+    #[arg(long, value_name = "F32", default_value_t = LEARNING_RATE, help_heading = "Model (tabular)")]
+    lr: f32,
+
+    /// Gradient-norm clip before the optimizer step; 0 disables it.
+    #[arg(long, value_name = "F32", default_value_t = GRAD_CLIP, help_heading = "Model (tabular)")]
+    grad_clip: f32,
+
+    /// Rows per train batch, drawn from the engine's shared stream.
+    #[arg(long, value_name = "N", default_value_t = BATCH_SIZE, help_heading = "Model (tabular)")]
+    batch_size: usize,
+
+    /// Rows per eval batch — the ranking signal; raising it resolves fitness more finely.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = EVAL_BATCH_SIZE,
+        help_heading = "Model (tabular)"
+    )]
+    eval_batch_size: usize,
+
+    /// Label smoothing in the cross-entropy target (0 = hard labels).
+    #[arg(
+        long,
+        value_name = "F32",
+        default_value_t = LABEL_SMOOTHING,
+        help_heading = "Model (tabular)"
+    )]
+    label_smoothing: f32,
+
     // Flattened HERE, not first: clap orders help sections by first appearance, so the
     // example's own "Run" / "Stop" / "Challenge" flags have to come before the shared
     // block, while the shared sections (Tickets → Elites) keep their own order.
@@ -500,7 +571,12 @@ fn main() {
 
     // STEP B — fitness: the reported accuracy IS the ranking input, maximized.
     let fitness = Fitness::new(score::accuracy_score, Direction::Maximize, "accuracy");
-    let trainer = MnistTrainer::new(LABEL_SMOOTHING, cli.challenge_prob, cli.train.kind());
+    let trainer = MnistTrainer::new(
+        cli.label_smoothing,
+        cli.challenge_prob,
+        cli.train.kind(),
+        TrainKnobs::from_cli(&cli),
+    );
 
     // Informative metric: mean top-1/runner-up logit gap — one extra history.csv column.
     // Unused while `.set_run_metrics` is commented out below; uncomment both for the column.
