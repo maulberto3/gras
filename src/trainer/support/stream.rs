@@ -343,14 +343,17 @@ impl BatchStream {
         attempt: u64,
     ) -> Result<(Tensor, Tensor)> {
         if let Some(groups) = &self.train_classes {
-            let ordinal = (step as usize).wrapping_add(attempt as usize);
-            let seed = derive_seed(self.run_seed, 0);
+            // Per era: a NEW per-class shuffle, walked from its top — same rule as the
+            // eval permutation below, so both sides rotate on the checkpoint boundary.
+            let seed = derive_seed(self.run_seed, self.era_of(step) as usize);
+            let ordinal = self.step_in_era(step).wrapping_add(attempt as usize);
             let indices = stratified_window(groups, self.batch_size, ordinal, seed);
             return Self::gather(dataset, &indices);
         }
-        // One seeded permutation of the train pool, derived from the run
-        // seed only — steps walk it round-robin via a step-derived offset.
-        let perm_seed = derive_seed(self.run_seed, 0);
+        // One seeded permutation of the train pool PER ERA: era 0 is the legacy
+        // fixed permutation (`derive_seed(run_seed, 0)`), and each checkpoint
+        // boundary re-shuffles the pool and starts walking it from the top again.
+        let perm_seed = derive_seed(self.run_seed, self.era_of(step) as usize);
         let mut perm = self.train_pool.clone();
         let mut rng = fastrand::Rng::with_seed(perm_seed);
         for i in (1..perm.len()).rev() {
@@ -358,7 +361,8 @@ impl BatchStream {
             perm.swap(i, j);
         }
         // A retry takes the NEXT window, so it sees rows the clock's own pass did not.
-        let offset = (step as usize)
+        let offset = self
+            .step_in_era(step)
             .wrapping_mul(self.batch_size)
             .wrapping_add((attempt as usize).wrapping_mul(self.batch_size));
         Self::gather(dataset, &Self::window(&perm, self.batch_size, offset))
@@ -386,17 +390,29 @@ impl BatchStream {
         (step as usize / self.checkpoint_every) as u64
     }
 
+    /// `step`'s position inside its era — the walk offset both pools use, so a
+    /// re-shuffled era starts at the top of its new order instead of resuming a
+    /// stale offset. With no checkpoint cadence there is one era and this is
+    /// just `step`, which is the pre-era behavior.
+    fn step_in_era(&self, step: u64) -> usize {
+        if self.checkpoint_every == 0 {
+            return step as usize;
+        }
+        step as usize % self.checkpoint_every
+    }
+
     /// The **eval** batch for `step` — the held-out batch every live net is scored
     /// on. Rotated per checkpoint era; pure in `(run_seed, step)`.
     pub fn eval_batch(&self, dataset: &Dataset, step: u64) -> Result<(Tensor, Tensor)> {
         if let Some(groups) = &self.eval_classes {
             let base = self.run_seed.wrapping_add(EVAL_STREAM_OFFSET);
             let seed = derive_seed(base, self.era_of(step) as usize);
-            let indices = stratified_window(groups, self.eval_batch_size, step as usize, seed);
+            let indices =
+                stratified_window(groups, self.eval_batch_size, self.step_in_era(step), seed);
             return Self::gather(dataset, &indices);
         }
         let perm = self.eval_permutation(self.era_of(step));
-        let offset = (step as usize).wrapping_mul(self.eval_batch_size);
+        let offset = self.step_in_era(step).wrapping_mul(self.eval_batch_size);
         Self::gather(dataset, &Self::window(&perm, self.eval_batch_size, offset))
     }
 }
@@ -609,6 +625,40 @@ mod tests {
             era0_rows, era1_rows,
             "eval permutation must rotate across the era boundary"
         );
+    }
+
+    /// The claim: the TRAIN order re-permutes on the same boundary the eval order
+    /// does, and a stream with no cadence keeps the legacy fixed order (so era 0
+    /// of a rotating stream and every step of a frozen one still agree).
+    #[test]
+    fn train_order_rotates_per_era() {
+        let ds = small_dataset();
+        let rotating = BatchStream::new(7, 4, PoolSplit::of(&ds, 0.25, 7)).with_checkpoint_every(3);
+        let frozen = BatchStream::new(7, 4, PoolSplit::of(&ds, 0.25, 7));
+        // No cadence ⇒ one era that starts at the top; same rows as before.
+        let (legacy, _) = frozen.train_batch(&ds, 0).unwrap();
+        let (era0, _) = rotating.train_batch(&ds, 0).unwrap();
+        assert_eq!(legacy.to_f32_vec().unwrap(), era0.to_f32_vec().unwrap());
+        // Era boundary ⇒ a new permutation, walked from its top; over several
+        // in-era steps the row sets must differ from era 0's.
+        let era0_rows = (0..3usize)
+            .map(|i| rotating.train_batch(&ds, i as u64).unwrap().0)
+            .map(|t| t.to_f32_vec().unwrap())
+            .collect::<Vec<_>>()
+            .concat();
+        let era1_rows = (3..6usize)
+            .map(|i| rotating.train_batch(&ds, i as u64).unwrap().0)
+            .map(|t| t.to_f32_vec().unwrap())
+            .collect::<Vec<_>>()
+            .concat();
+        assert_ne!(
+            era0_rows, era1_rows,
+            "train permutation must rotate across the era boundary"
+        );
+        // Same step twice is still the same batch — the stream stays pure.
+        let (again, _) = rotating.train_batch(&ds, 4).unwrap();
+        let (first, _) = rotating.train_batch(&ds, 4).unwrap();
+        assert_eq!(again.to_f32_vec().unwrap(), first.to_f32_vec().unwrap());
     }
 
     /// Build `[n, 2]` inputs and one-hot targets with the requested class counts.
