@@ -442,14 +442,49 @@ pub fn build_or_load_with(
 
 // ── generation ────────────────────────────────────────────────────────────
 
+/// How a generation card picks its next character.
+///
+/// eli5: greedy asks the net for its single best guess; sampling asks it to DRAW from
+/// the distribution it was trained on. A card wants both readings: greedy shows the
+/// mode (and a net that has learned nothing loops on it), sampling shows the shape
+/// around it — which is what the cross-entropy actually scored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sampling {
+    /// `0` = greedy argmax. Above zero, draws from `softmax(logits / temperature)`.
+    pub temperature: f32,
+    /// Seed of the draw, so a sampled card replays bit-for-bit.
+    pub seed: u64,
+}
+
+impl Sampling {
+    /// The historical behaviour: argmax at every step.
+    pub const GREEDY: Sampling = Sampling {
+        temperature: 0.0,
+        seed: 0,
+    };
+
+    /// A temperature-sampled draw with its own seed.
+    pub fn new(temperature: f32, seed: u64) -> Self {
+        Self {
+            temperature: temperature.max(0.0),
+            seed,
+        }
+    }
+
+    /// `true` when the draw is stochastic (temperature above zero).
+    pub fn is_sampling(&self) -> bool {
+        self.temperature > 0.0
+    }
+}
+
 /// Greedy generation: play a trained net forward, one character at a time.
 ///
 /// eli5: training asked "given these T characters, what comes next?". This asks the
 /// same question of the TRAINED net, takes its best answer, appends it, and slides
 /// the window — so the result is the net's own continuation of the prompt.
 ///
-/// Greedy (argmax) on purpose: a card shows what the model is most sure of, not a
-/// sample of its noise. Temperature and top-k belong in a sampling API, not here.
+/// Greedy (argmax) is the default; [`generate_text_with`] takes a [`Sampling`] when a
+/// card should draw from the net's softmax instead of collapsing it to one character.
 ///
 /// The window is always exactly `seq_len` wide, because the net was built for one `T`
 /// and refuses any other: a shorter prompt is padded on the LEFT with [`UNK_ID`], and
@@ -462,10 +497,30 @@ pub fn generate_text(
     seq_len: usize,
     device: Device,
 ) -> Result<String> {
+    generate_text_with(net, vocab, prompt, steps, seq_len, device, Sampling::GREEDY)
+}
+
+/// [`generate_text`] with a decoding rule: `Sampling::GREEDY` is the argmax loop, a
+/// positive temperature draws each next id from the net's own softmax.
+///
+/// eli5: the training loss is `-log p(the character that came next)`, so the net learned
+/// a DISTRIBUTION, not a single answer. Argmax shows only its peak; sampling shows what
+/// the loss actually built, and stops an underfit net from repeating one character.
+pub fn generate_text_with(
+    net: &crate::graph::network::Network,
+    vocab: &Vocab,
+    prompt: &str,
+    steps: usize,
+    seq_len: usize,
+    device: Device,
+    sampling: Sampling,
+) -> Result<String> {
     use flodl::nn::Module;
     let classes = vocab.len();
     let mut ids = vocab.encode(prompt);
     let mut out = String::new();
+    // Seeded once per card, so the same run seed prints the same text.
+    let mut rng = fastrand::Rng::with_seed(sampling.seed);
     for _ in 0..steps {
         // Window = the last `seq_len` ids, left-padded with the placeholder.
         let window: Vec<usize> = if ids.len() >= seq_len {
@@ -494,16 +549,51 @@ pub fn generate_text(
         let logits = y.data().to_f32_vec()?;
         // The LAST time step is the prediction for the character AFTER the window.
         let last = &logits[(seq_len - 1) * classes..seq_len * classes];
-        let pick = last
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-            .map(|(i, _)| i)
-            .unwrap_or(UNK_ID);
+        let pick = if sampling.is_sampling() {
+            draw_from_softmax(last, sampling.temperature, &mut rng)
+        } else {
+            argmax_id(last)
+        };
         ids.push(pick);
         out.push_str(&vocab.decode(&[pick]));
     }
     Ok(out)
+}
+
+/// The highest-scoring id of a logits row; the first maximum wins, so ties are stable.
+fn argmax_id(row: &[f32]) -> usize {
+    row.iter()
+        .enumerate()
+        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(i, _)| i)
+        .unwrap_or(UNK_ID)
+}
+
+/// Draw one id from `softmax(row / temperature)`.
+///
+/// eli5: exponentiate the row (shifted by its max so nothing overflows), turn the
+/// totals into probabilities, then pick one with a uniform draw — the standard
+/// temperature sampler. A row that is all `-inf`, NaN or zero-mass is not sampler-able,
+/// so it falls back to argmax instead of panicking.
+fn draw_from_softmax(row: &[f32], temperature: f32, rng: &mut fastrand::Rng) -> usize {
+    let inv = 1.0 / temperature;
+    let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    if !max.is_finite() {
+        return argmax_id(row);
+    }
+    let weights: Vec<f32> = row.iter().map(|v| ((v - max) * inv).exp()).collect();
+    let total: f32 = weights.iter().sum();
+    if !(total.is_finite() && total > 0.0) {
+        return argmax_id(row);
+    }
+    let mut r = rng.f32() * total;
+    for (i, w) in weights.iter().enumerate() {
+        r -= *w;
+        if r <= 0.0 {
+            return i;
+        }
+    }
+    weights.len() - 1
 }
 
 /// Read `meta.json`, or `None` when the directory has none (first run, or a
@@ -776,6 +866,7 @@ mod tests {
         let mut g = Topology::new(
             1,
             Some(TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(vocab.len()),
                 output_dim: Some(vocab.len()),
                 dropout_prob: 0.0,
@@ -811,6 +902,36 @@ mod tests {
                 .chars()
                 .count(),
             3
+        );
+
+        // A sampled card is seeded, so it replays; temperature 0 is the greedy path.
+        let draw = |seed| {
+            generate_text_with(
+                &net,
+                &vocab,
+                "abcabcabc",
+                6,
+                4,
+                Device::CPU,
+                Sampling::new(1.0, seed),
+            )
+            .unwrap()
+        };
+        assert_eq!(draw(7), draw(7), "a seeded draw replays bit-for-bit");
+        assert_eq!(draw(7).chars().count(), 6, "one character per step");
+        assert_eq!(
+            generate_text_with(
+                &net,
+                &vocab,
+                "abcabcabc",
+                6,
+                4,
+                Device::CPU,
+                Sampling::GREEDY
+            )
+            .unwrap(),
+            first,
+            "temperature 0 is exactly the argmax loop"
         );
     }
 }

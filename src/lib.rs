@@ -77,18 +77,18 @@ pub use utils::tabular_data::{
 
 // ── sequence data (char vocabulary + cached text segments) ──────────
 pub use utils::seq_data::{
-    InputForm, SeqCache, TextSegmentSpec, Vocab, build_or_load as build_or_load_seq_cache,
-    build_or_load_with as build_or_load_seq_cache_with, cache_key, generate_text, load_cache,
-    load_tokens, text_segments as token_text_segments,
-    text_segments_with as token_text_segments_with,
+    InputForm, Sampling, SeqCache, TextSegmentSpec, Vocab,
+    build_or_load as build_or_load_seq_cache, build_or_load_with as build_or_load_seq_cache_with,
+    cache_key, generate_text, generate_text_with, load_cache, load_tokens,
+    text_segments as token_text_segments, text_segments_with as token_text_segments_with,
 };
 
 // ── scoring helpers ──────────────────────────────────────────────────
 pub use utils::score::{
     accuracy_score, argmax_classes, cross_entropy_onehot, cross_entropy_onehot_loss, f1_from_vecs,
-    f1_score, l1_loss_score, label_smoothing_cross_entropy_loss, mse_loss_score,
-    next_token_accuracy, next_token_nll, next_token_nll_loss, precision_from_vecs, precision_score,
-    r2_score, rmse_score,
+    f1_score, inverse_frequency_weights, l1_loss_score, label_smoothing_cross_entropy_loss,
+    mse_loss_score, next_token_accuracy, next_token_mean_prob, next_token_nll, next_token_nll_loss,
+    next_token_weighted_nll_loss, precision_from_vecs, precision_score, r2_score, rmse_score,
 };
 
 // ── step primitives ──────────────────────────────────────────────────
