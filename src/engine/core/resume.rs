@@ -179,9 +179,11 @@ impl CoreEngine {
                 current.evolution.mutation_cull_policy.to_string(),
             ),
         ] {
-            // `""` = a header written before the field: those runs culled the lowest fitness.
+            // `""` = a header written before the field: those runs culled the lowest fitness, so
+            // the legacy spelling names that arm explicitly (not the `#[default]` arm, which the
+            // defaults have since moved to the spent one).
             let rec = if rec.is_empty() {
-                "lowest_fitness".to_string()
+                crate::engine::breed::cull::CrossCullPolicy::LeastFit.to_string()
             } else {
                 rec
             };

@@ -65,6 +65,76 @@ pub(crate) const COL_TICKET_UP_PLUS: &str =
 pub(crate) const COL_TICKET_UP_PLUS_TILTED: &str =
     "ticket minmax (T = p_min + (p_max − p_min) × Fm⁻ × Um⁺)";
 
+/// The CROSSOVER channel's victim score (`--crossover-cull-policy`), in the same min-max form as
+/// the ticket: the cell each channel ranks, so a reader can see WHICH net the next slot takes
+/// before it is taken. The placeholder; the printed header names the configured criterion.
+pub(crate) const COL_CULL_CROSS: &str = "cull cross minmax";
+/// The letter the cull cells carry: `V` for VICTIM. Never `C` — `C` is the age column in this
+/// same legend (`age (C) = clock − born + 1`), and two meanings for one letter is how a row stops
+/// being readable.
+/// The MUTATION channel's victim score (`--mutation-cull-policy`). A separate column because the
+/// two channels cull on separate policies and can disagree about the same net.
+pub(crate) const COL_CULL_MUT: &str = "cull mut minmax";
+
+const CULL_CROSS_SPENT: &str = "cull cross minmax (V = Fm⁻ × (1 − Um⁻))";
+const CULL_CROSS_LEAST_FIT: &str = "cull cross minmax (V = Fm⁻)";
+const CULL_CROSS_MOST_TICKETS: &str = "cull cross minmax (V = T)";
+const CULL_CROSS_RANDOM: &str = "cull cross minmax (V = random)";
+const CULL_MUT_SPENT: &str = "cull mut minmax (V = Fm⁻ × (1 − Um⁻))";
+const CULL_MUT_LEAST_FIT: &str = "cull mut minmax (V = Fm⁻)";
+const CULL_MUT_MOST_TICKETS: &str = "cull mut minmax (V = T)";
+const CULL_MUT_RANDOM: &str = "cull mut minmax (V = random)";
+
+/// The crossover cull column this run prints — named after the policy that actually ranks, so the
+/// equation names exactly the number the channel evicts the highest of.
+pub(crate) fn cross_cull_column(policy: crate::engine::config::CrossCullPolicy) -> &'static str {
+    use crate::engine::config::CrossCullPolicy as P;
+    match policy {
+        P::LeastFit => CULL_CROSS_LEAST_FIT,
+        P::Random => CULL_CROSS_RANDOM,
+        P::MostTickets => CULL_CROSS_MOST_TICKETS,
+        P::LeastFitMostUpdates => CULL_CROSS_SPENT,
+    }
+}
+
+/// The mutation cull column this run prints — the mutation channel's own policy, not the
+/// crossover one's, because the two are set by two flags.
+pub(crate) fn mut_cull_column(policy: crate::engine::config::MutationCullPolicy) -> &'static str {
+    use crate::engine::config::MutationCullPolicy as P;
+    match policy {
+        P::LeastFit => CULL_MUT_LEAST_FIT,
+        P::Random => CULL_MUT_RANDOM,
+        P::MostTickets => CULL_MUT_MOST_TICKETS,
+        P::LeastFitMostUpdates => CULL_MUT_SPENT,
+    }
+}
+
+/// The legend row for one cull column: what `V` ranks, under the policy this channel is set to,
+/// so the table says WHICH net the next slot takes and why.
+fn cull_legend(channel: &str, policy: &str, probation: usize) -> String {
+    let criterion = match policy {
+        "least_fit" => {
+            "`V = Fm⁻`: the weakest net leaves. There is no updates term, so a net that trained and \
+             stayed weak ranks exactly like a newborn that has never been paid"
+        }
+        "least_fit_most_updates" => {
+            "`V = Fm⁻ × (1 − Um⁻)`: the weak net that has ALREADY spent its updates leaves. A weak \
+             newborn ranks BELOW it, because the lottery has not paid it yet"
+        }
+        "most_tickets" => {
+            "`V = T`: the coin's own favourite leaves — the highest ticket chance in the field"
+        }
+        _ => "no ranking: the victim is a uniform draw, so every cullable net reads `na`",
+    };
+    format!(
+        "`V`: the score the `{channel}` channel's cull evicts the HIGHEST of (the VICTIM score — \
+         graded clock — so the next slot this channel needs takes that row. {criterion}. Never \
+         confused with `age (C)`, which counts clocks. The policy is `{policy}`; a net inside its \
+         channel probation ({probation} updates) is exempt and cannot be taken, and `na` = not \
+         graded (no reading, born shield, lottery off)"
+    )
+}
+
 /// The place cell this run prints — ONE function, so the header and its legend key cannot drift.
 pub(crate) fn fit_minmax_column(inverted: bool) -> &'static str {
     if inverted {
@@ -184,6 +254,11 @@ pub(crate) const STOP_HEADER_FIXED: &[&str] = &[
     COL_FIT_MINMAX,
     COL_UPMINMAX,
     COL_TICKET,
+    // ── what the NEXT slot takes, per channel ── the same min-max arithmetic read the other way:
+    // `T` is who the coin PAYS, `V` is who the cull EVICTS. Two columns because the crossover and
+    // mutation channels are two flags and can disagree about the same net.
+    COL_CULL_CROSS,
+    COL_CULL_MUT,
     // `A` (clocks lived) closes the ranking run, right of the ticket: `T` is the chance the coin paid per clock and `A` is how many clocks this net was there to be paid for —…
     COL_AGE,
     // The learning budget, then the eval cost: `E` already holds the act-only passes, so these
@@ -206,6 +281,11 @@ pub(crate) struct LegendCtx<'a> {
     /// The lottery's two LEGS (`set_train_ticket`): the place cell, the U cell and the ticket
     /// equation all name the side this one value pays, so they cannot disagree.
     pub(crate) legs: crate::engine::config::TrainTicket,
+
+    /// The two cull policies (`--crossover-cull-policy`, `--mutation-cull-policy`): each cull
+    /// column's header and legend row names the criterion the channel actually ranks on.
+    pub(crate) cross_cull: crate::engine::config::CrossCullPolicy,
+    pub(crate) mut_cull: crate::engine::config::MutationCullPolicy,
 
     /// The last clock the lottery dealt — which clock the ticket column is read
     /// against.
@@ -368,6 +448,22 @@ pub(crate) fn stop_legend_rows(ctx: &LegendCtx<'_>) -> Vec<(String, String)> {
         ),
         (ticket_column(ctx.legs).to_string(), ticket),
         (
+            COL_CULL_CROSS.to_string(),
+            cull_legend(
+                "crossover",
+                &ctx.cross_cull.to_string(),
+                ctx.crossover_probation,
+            ),
+        ),
+        (
+            COL_CULL_MUT.to_string(),
+            cull_legend(
+                "mutation",
+                &ctx.mut_cull.to_string(),
+                ctx.mutation_probation,
+            ),
+        ),
+        (
             updates_minmax_column(ctx.legs).to_string(),
             "the U leg: `U` as a 0..1 place in the graded field (`Um⁻` pays the fewest updates, `Um⁺` the most), NOT mirrored by the tilt. Printed only while the leg is armed and the net graded"
                 .to_string(),
@@ -442,6 +538,8 @@ mod stop_legend_tests {
             window: 10,
             mean_type: crate::engine::config::MeanType::Arithmetic,
             legs: crate::engine::config::TrainTicket::MostFit,
+            cross_cull: crate::engine::config::CrossCullPolicy::LeastFit,
+            mut_cull: crate::engine::config::MutationCullPolicy::LeastFit,
             dealt_clock: 0,
             p_min: 0.0,
             p_max: 1.0,
@@ -553,8 +651,9 @@ mod stop_legend_tests {
         );
     }
 
-    /// `L` sits immediately left of `F`, `S` immediately right of `F`, and `A` immediately
-    /// right of the ticket: the placements the row's left-to-right reading depends on.
+    /// `L` sits immediately left of `F`, `S` immediately right of `F`, the two cull columns
+    /// immediately right of the ticket (payout, then eviction), and `A` right of them: the
+    /// placements the row's left-to-right reading depends on.
     #[test]
     pub(crate) fn loss_sits_left_of_fit_and_slope_right_of_it_and_age_right_of_the_ticket() {
         let cols = printed_columns(true, true, true);
@@ -562,7 +661,11 @@ mod stop_legend_tests {
         assert_eq!(at(COL_LOSS), at(COL_FIT) - 1, "{cols:?}");
         assert_eq!(at(COL_SLOPE), at(COL_FIT) + 1, "{cols:?}");
         assert_eq!(at(COL_FIT_MINMAX), at(COL_SLOPE) + 1, "{cols:?}");
-        assert_eq!(at(COL_AGE), at(COL_TICKET) + 1, "{cols:?}");
+        // `T` (who the coin PAYS) then `C` (who the cull EVICTS), then the age: the ranking run
+        // is read as payout → victim → how long it had to be paid.
+        assert_eq!(at(COL_CULL_CROSS), at(COL_TICKET) + 1, "{cols:?}");
+        assert_eq!(at(COL_CULL_MUT), at(COL_CULL_CROSS) + 1, "{cols:?}");
+        assert_eq!(at(COL_AGE), at(COL_CULL_MUT) + 1, "{cols:?}");
         // The column is dynamic: no supervised loss reported means no column.
         assert!(
             !printed_columns(true, true, false).contains(&COL_LOSS),
@@ -574,7 +677,13 @@ mod stop_legend_tests {
         let k = |c: &str| keys.iter().position(|x| *x == c).expect(c);
         assert_eq!(k(COL_LOSS), k(fit_column(ctx().mean_type)) - 1, "{keys:?}");
         assert_eq!(k(COL_SLOPE), k(fit_column(ctx().mean_type)) + 1, "{keys:?}");
-        assert_eq!(k(COL_AGE), k(ticket_column(ctx().legs)) + 1, "{keys:?}");
+        assert_eq!(
+            k(COL_CULL_CROSS),
+            k(ticket_column(ctx().legs)) + 1,
+            "{keys:?}"
+        );
+        assert_eq!(k(COL_CULL_MUT), k(COL_CULL_CROSS) + 1, "{keys:?}");
+        assert_eq!(k(COL_AGE), k(COL_CULL_MUT) + 1, "{keys:?}");
     }
 
     /// A trend too fine for four decimals is not printed as `0.0000`.
