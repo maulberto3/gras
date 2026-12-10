@@ -86,17 +86,31 @@ pub fn resolve(
     output_dim: usize,
     trainer_name: Option<&str>,
 ) -> SeedOutcome {
-    resolve_plan(root, exclude, mode, input_dim, output_dim, trainer_name, 1)
+    resolve_plan(
+        root,
+        exclude,
+        mode,
+        input_dim,
+        output_dim,
+        None,
+        trainer_name,
+        1,
+    )
 }
 
-/// Resolve the previous experiment and load its elites (`mode`, `trainer_name`
-/// and dims must all match; per-elite failures drop that rank, rank 1 is fatal).
+/// Resolve the previous experiment and load its elites (`mode`, `trainer_name`,
+/// dims and `seq_len` must all match; per-elite failures drop that rank, rank 1
+/// is fatal).
 pub fn resolve_plan(
     root: Option<&Path>,
     exclude: Option<&Path>,
     mode: &str,
     input_dim: usize,
     output_dim: usize,
+    // The TIME AXIS this run's data has. A sequence net's rope table and causal mask are
+    // sized from it, so a champion built for T=64 cannot be fed a T=16 batch: the forward
+    // refuses with "built for T=64 but got T=16" long after inheritance looked successful.
+    seq_len: Option<usize>,
     trainer_name: Option<&str>,
     max_seeds: usize,
 ) -> SeedOutcome {
@@ -133,6 +147,17 @@ pub fn resolve_plan(
             "different experiment — newest run {source_run_id} is {}→{}, this run is \
              {input_dim}→{output_dim}",
             header.input_dim, header.output_dim
+        ));
+    }
+    // The time axis is part of the experiment, not a tuning knob: the imported net's fixed
+    // tables are already sized, so inheriting across it is a crash inside the first forward.
+    let src_seq = header.topology_options.seq_len;
+    if (src_seq.is_some() || seq_len.is_some()) && src_seq != seq_len {
+        return SeedOutcome::Skipped(format!(
+            "different experiment — newest run {source_run_id} was built for T={}, this run for \
+             T={}",
+            src_seq.map_or_else(|| "none".to_string(), |t| t.to_string()),
+            seq_len.map_or_else(|| "none".to_string(), |t| t.to_string()),
         ));
     }
     let src_trainer = header.trainer.as_ref().and_then(trainer_name_of);
@@ -306,6 +331,7 @@ mod tests {
 
     fn toy_topology() -> Topology {
         let opts = crate::graph::topology::TopologyOptions {
+            attn_ffn: false,
             unique_source_per_target: true,
             input_reach: 1.0,
             min_input_reach: 1.0,
@@ -391,6 +417,22 @@ mod tests {
         topo
     }
 
+    /// Stamp a recorded TIME AXIS onto a written header, the way a sequence run records
+    /// it (`write_run`'s header predates `topology_options` and carries none).
+    fn stamp_source_seq_len(dir: &Path, seq_len: usize) {
+        let path = dir.join("engine.json");
+        let mut header: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        header["topology_options"] =
+            serde_json::to_value(crate::graph::topology::TopologyOptions {
+                attn_ffn: false,
+                seq_len: Some(seq_len),
+                ..Default::default()
+            })
+            .unwrap();
+        std::fs::write(&path, header.to_string()).unwrap();
+    }
+
     #[test]
     fn newest_run_id_prefix_wins_and_non_runs_are_ignored() {
         let root = tmp("newest");
@@ -452,6 +494,57 @@ mod tests {
             resolve(Some(&root), None, "tabular", 2, 2, Some("toy"))
                 .seeded()
                 .is_some()
+        );
+    }
+
+    /// The time axis is part of the experiment: a champion built for T=64 already owns
+    /// rope/mask tables of that size, so a T=16 run must refuse it instead of importing
+    /// a net that dies inside its first forward ("built for T=64 but got T=16").
+    #[test]
+    fn a_seq_len_mismatch_is_refused() {
+        let root = tmp("seq-len");
+        let dir = root.join("1000");
+        write_run(&dir, "1000", "tabular", "toy", true);
+        stamp_source_seq_len(&dir, 64);
+
+        let reason = match resolve_plan(
+            Some(&root),
+            None,
+            "tabular",
+            2,
+            2,
+            Some(16),
+            Some("toy"),
+            10,
+        ) {
+            SeedOutcome::Skipped(r) => r,
+            SeedOutcome::Seeded(_) => panic!("a T=64 champion cannot feed a T=16 run"),
+        };
+        assert!(
+            reason.contains("T=64") && reason.contains("T=16"),
+            "the skip must name both axes: {reason}"
+        );
+
+        // The matching axis still inherits, so the gate isn't refusing every sequence run.
+        assert!(
+            resolve_plan(
+                Some(&root),
+                None,
+                "tabular",
+                2,
+                2,
+                Some(64),
+                Some("toy"),
+                10
+            )
+            .seeded()
+            .is_some()
+        );
+        // A run with no time axis at all is not compatible with a sequence source either.
+        assert!(
+            resolve_plan(Some(&root), None, "tabular", 2, 2, None, Some("toy"), 10)
+                .seeded()
+                .is_none()
         );
     }
 
@@ -591,7 +684,7 @@ mod tests {
         std::fs::write(dir.join("champions.json"), index.to_string()).unwrap();
 
         // All three, in rank order.
-        let out = resolve_plan(Some(&root), None, "tabular", 2, 2, Some("toy"), 10);
+        let out = resolve_plan(Some(&root), None, "tabular", 2, 2, None, Some("toy"), 10);
         let plan = out.seeded().expect("the index must be used");
         assert_eq!(plan.picks.len(), 3);
         assert_eq!(
@@ -612,7 +705,7 @@ mod tests {
         );
 
         // A smaller population takes the TOP ranks, not a reshuffle.
-        let capped = resolve_plan(Some(&root), None, "tabular", 2, 2, Some("toy"), 2);
+        let capped = resolve_plan(Some(&root), None, "tabular", 2, 2, None, Some("toy"), 2);
         let plan = capped.seeded().unwrap();
         assert_eq!(plan.picks.len(), 2);
         assert_eq!(plan.champion().champion_hash, "abcd1234abcd1234");
@@ -631,7 +724,7 @@ mod tests {
             { "rank": 2, "hash": "9999dead9999dead" },
         ]);
         std::fs::write(dir.join("champions.json"), index.to_string()).unwrap();
-        let out = resolve_plan(Some(&root), None, "tabular", 2, 2, Some("toy"), 10);
+        let out = resolve_plan(Some(&root), None, "tabular", 2, 2, None, Some("toy"), 10);
         let plan = out.seeded().expect("the champion still inherits");
         assert_eq!(plan.picks.len(), 1, "the unloadable rank is dropped");
         assert_eq!(plan.champion().champion_hash, "abcd1234abcd1234");
@@ -639,7 +732,7 @@ mod tests {
         // …but a broken RANK 1 sinks the whole inheritance, as before.
         let index = serde_json::json!([{ "rank": 1, "hash": "9999dead9999dead" }]);
         std::fs::write(dir.join("champions.json"), index.to_string()).unwrap();
-        let reason = match resolve_plan(Some(&root), None, "tabular", 2, 2, Some("toy"), 10) {
+        let reason = match resolve_plan(Some(&root), None, "tabular", 2, 2, None, Some("toy"), 10) {
             SeedOutcome::Skipped(r) => r,
             SeedOutcome::Seeded(_) => panic!("a champion with no blueprint must be skipped"),
         };

@@ -63,6 +63,10 @@ pub struct CoreEngine {
     pub(crate) interrupt_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// True when the frontier and clock came from DISK (`resume` / `resume_with`).
     pub(crate) resumed: bool,
+    /// RUNTIME observer fired after every durable checkpoint tick (see
+    /// [`Self::set_checkpoint_hook`]). Never recorded or resumed: a closure cannot
+    /// outlive the process that installed it.
+    pub(crate) checkpoint_hook: Option<Box<dyn Fn(&CoreEngine, usize) + Send + Sync>>,
 
     /// Per-step step-log counters captured during the evolve phase and consumed
     /// the SAME step's rollup line / `Minimal` table (both render after the evolve).
@@ -179,6 +183,7 @@ impl CoreEngine {
             log_level: p.log_level,
             interrupt_flag: None,
             resumed: p.resumed,
+            checkpoint_hook: None,
             step_evolve: StepEvolve::default(),
             step_rl: RlVolume::default(),
             total_train_turns: 0,
@@ -506,6 +511,7 @@ impl CoreEngine {
                 header.engine_mode.as_deref().unwrap_or(""),
                 header.input_dim,
                 header.output_dim,
+                config.topology.options.seq_len,
                 trainer_name,
                 config.population.pop_size,
             ) {
@@ -680,6 +686,7 @@ impl CoreEngine {
             log_level,
             interrupt_flag: None,
             resumed: false,
+            checkpoint_hook: None,
             trainer,
         };
 
@@ -688,6 +695,20 @@ impl CoreEngine {
         engine.seed_population_labeled(initial_topologies, None)?;
 
         Ok(engine)
+    }
+
+    /// Install a RUNTIME observer, called after each durable checkpoint tick with
+    /// the tick's clock.
+    ///
+    /// eli5: a checkpoint already saves the frontier, weights and CSVs; this is how
+    /// a caller adds its own reading of the SAME moment (the transformer example
+    /// prints the champion's text there). It is not a config value: closures have no
+    /// on-disk form, so a resume starts without it.
+    pub fn set_checkpoint_hook(
+        &mut self,
+        hook: impl Fn(&CoreEngine, usize) + Send + Sync + 'static,
+    ) {
+        self.checkpoint_hook = Some(Box::new(hook));
     }
 
     /// The run id back to the caller (for logs / tool use).
@@ -1605,6 +1626,13 @@ impl CoreEngine {
                 // stopped and without overwriting `final-field.csv`/`exam.json` (see the flag).
                 if self.verbose_detail() {
                     self.log_final_field(clock, true, false);
+                }
+                // The caller's own reading of this tick, AFTER the field card so
+                // it reads as part of the checkpoint block. Taken out and put back
+                // because the hook needs `&self` while it lives on `self`.
+                if let Some(hook) = self.checkpoint_hook.take() {
+                    hook(self, clock);
+                    self.checkpoint_hook = Some(hook);
                 }
             }
 
