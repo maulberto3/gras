@@ -51,20 +51,20 @@ pub(crate) const STANDARDIZE_OPS: [&str; 5] = [
 /// `crossover_ops_pool`: the mixing methods a crossover attempt can draw.
 pub(crate) const CROSSOVER_OPS: [&str; 2] = ["one_point", "uniform"];
 
-/// `crossover_cull_policy`: who a surviving crossover child evicts. `lowest_fitness_most_updates` is the evidence-based twin of `highest_ticket_chance`: the lowest-fitness…
+/// `crossover_cull_policy`: who a surviving crossover child evicts. `least_fit_most_updates` is the evidence-based twin of `most_tickets`: the lowest-fitness…
 pub(crate) const CROSSOVER_CULLS: [&str; 4] = [
-    "lowest_fitness",
+    "least_fit",
     "random",
-    "highest_ticket_chance",
-    "lowest_fitness_most_updates",
+    "most_tickets",
+    "least_fit_most_updates",
 ];
 
-/// `mutation_cull_policy`: who a firing mutation roll evicts. `highest_ticket_chance` and `lowest_fitness_most_updates` are the same two lottery selectors the crossover…
+/// `mutation_cull_policy`: who a firing mutation roll evicts. `most_tickets` and `least_fit_most_updates` are the same two lottery selectors the crossover…
 pub(crate) const MUTATION_CULLS: [&str; 4] = [
-    "lowest_fitness",
+    "least_fit",
     "random",
-    "highest_ticket_chance",
-    "lowest_fitness_most_updates",
+    "most_tickets",
+    "least_fit_most_updates",
 ];
 
 /// `crossover_selection`: how a crossover attempt draws its parents.
