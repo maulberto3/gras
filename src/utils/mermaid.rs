@@ -34,6 +34,20 @@ pub(crate) fn feature_split_cell(graph: &Topology) -> Option<String> {
     ))
 }
 
+/// Stroke width for a wire that skips `hop` levels (1 = adjacent boxes).
+///
+/// eli5: thickness answers "how far did this wire travel", so it is a fixed ramp
+/// per hop — 1 hop is a hairline, each extra level adds `WIDTH_PER_HOP`, and the
+/// ramp caps at `MAX_WIDTH`. It deliberately does NOT rescale to the net's
+/// longest edge: a 2-hop wire must look the same whether it is the longest wire
+/// in a small net or the shortest in a big one.
+pub(crate) fn wire_stroke(hop: usize) -> f32 {
+    const MIN_WIDTH: f32 = 0.5;
+    const WIDTH_PER_HOP: f32 = 0.75;
+    const MAX_WIDTH: f32 = 5.0;
+    (MIN_WIDTH + WIDTH_PER_HOP * hop.saturating_sub(1) as f32).min(MAX_WIDTH)
+}
+
 /// Mermaid flowchart of a [`Topology`] — renders natively in GitHub/GitLab/Notion
 /// and can be exported via `mmdc`.
 pub fn topology_mermaid(graph: &Topology) -> String {
@@ -42,18 +56,23 @@ pub fn topology_mermaid(graph: &Topology) -> String {
     // The SAME curve the lineage graph asks for (`lineage.rs`): without an explicit config every viewer picks its own, so one card showed the smooth `Δfit` wires of the birth…
     out.push_str("---\nconfig:\n  layout: dagre\n  flowchart:\n    curve: basis\n---\n");
     out.push_str("flowchart LR\n");
-    // Per-net hidden-dim range for edge-thickness normalization (min/max
-    // interpolate, same spirit as the planned ASCII box sizing).
-    let dims: Vec<usize> = graph.nodes.iter().filter_map(|n| n.hidden_dim).collect();
+    // Per-node `(in, out)` so the Input box can name its PROJECTION width, the number the
+    // ASCII diagram prints as `4o ->64` and every other box already carries.
+    let node_dims = graph.node_dims();
+    // Per-net OUTPUT-width range for the box borders (min/max interpolate, same spirit as the
+    // ASCII box sizing). The output width, not `hidden_dim`: an Input box's `hidden_dim` is the
+    // raw dataset width while the box carries its projection (`in ids V=92 · emb → 64`), so the
+    // old range painted a 64-wide cylinder as the widest box in the net.
+    let dims: Vec<usize> = graph
+        .nodes
+        .iter()
+        .map(|n| node_dims.get(n.id).map_or(1, |&(_, out)| out))
+        .collect();
     let (min_dim, max_dim) = (
         dims.iter().min().copied().unwrap_or(1),
         dims.iter().max().copied().unwrap_or(1),
     );
     let dim_range = (max_dim.saturating_sub(min_dim)).max(1);
-
-    // Per-node `(in, out)` so the Input box can name its PROJECTION width, the number the
-    // ASCII diagram prints as `4o ->64` and every other box already carries.
-    let node_dims = graph.node_dims();
     let looping: Vec<usize> = crate::utils::graph_utils::looping_nodes(graph)
         .into_iter()
         .map(|(i, _)| i)
@@ -156,7 +175,7 @@ pub fn topology_mermaid(graph: &Topology) -> String {
     /// Thickest border stroke (widest hidden dim in the net).
     const MAX_BORDER: f32 = 5.0;
     for node in &graph.nodes {
-        let dim = node.hidden_dim.unwrap_or(min_dim);
+        let dim = node_dims.get(node.id).map_or(min_dim, |&(_, out)| out);
         let t = dim.saturating_sub(min_dim) as f32 / dim_range as f32;
         let width = MIN_BORDER + (MAX_BORDER - MIN_BORDER) * t.clamp(0.0, 1.0);
         // One border shape for every box: the loop is drawn by the self-link alone.
@@ -166,19 +185,12 @@ pub fn topology_mermaid(graph: &Topology) -> String {
         ));
     }
 
-    // Edges — stroke-width scaled by HOP DISTANCE, so long-range skips render
-    // as thick trunks; normalized per net.
-    const MIN_WIDTH: f32 = 0.5;
-    /// Thickest edge stroke (longest hop in the net).
-    const MAX_WIDTH: f32 = 5.0;
+    // Edges — stroke-width scaled by HOP DISTANCE (levels skipped), so long-range
+    // skips render as thick trunks. ABSOLUTE per hop, never normalized per net:
+    // normalizing made the longest edge in EVERY net hit `MAX_WIDTH`, so a 2-hop
+    // jump looked identical to a 9-hop one — a short trip drawn as a trunk. The
+    // ramp is the same in every champion, so two nets' wires compare directly.
     let levels = graph.depths();
-    let max_hop = graph
-        .connections
-        .iter()
-        .map(|c| levels[c.to.node].saturating_sub(levels[c.from.node]).max(1))
-        .max()
-        .unwrap_or(1)
-        .max(1);
     for (idx, conn) in graph.connections.iter().enumerate() {
         // Edge label = the SOURCE PORT's activation: the wire carries
         // non-linearity, so the signal name belongs on the arrow.
@@ -193,11 +205,10 @@ pub fn topology_mermaid(graph: &Topology) -> String {
         let hop = levels[conn.to.node]
             .saturating_sub(levels[conn.from.node])
             .max(1);
-        let t = (hop - 1) as f32 / (max_hop - 1).max(1) as f32;
-        let width = MIN_WIDTH + (MAX_WIDTH - MIN_WIDTH) * t.clamp(0.0, 1.0);
         out.push_str(&format!(
-            "    linkStyle {} stroke-width:{:.1}px\n",
-            idx, width
+            "    linkStyle {} stroke-width:{:.2}px\n",
+            idx,
+            wire_stroke(hop)
         ));
     }
 
@@ -278,4 +289,75 @@ pub fn topology_mermaid(graph: &Topology) -> String {
 
     out.push_str("```\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wire_stroke;
+    use crate::graph::node::Node;
+    use crate::graph::topology::{Connection, Port, Topology};
+
+    /// End to end on the shape that started this: a wire that skips a level in a
+    /// 3-deep net. It gets the ramp's 2px step, the 1-hop wires stay at 0.5px,
+    /// and nothing in the diagram reaches the old per-net cap.
+    #[test]
+    fn a_skipping_wire_ramps_instead_of_hitting_the_cap() {
+        let mut g = Topology::new(0, None);
+        g.options.input_dim = Some(4);
+        g.options.output_dim = Some(2);
+        g.nodes.push(Node::new_input(0, 1));
+        g.nodes.push(Node::new_hidden(1, 1, 1));
+        g.nodes.push(Node::new_hidden(2, 1, 1));
+        g.nodes.push(Node::new_output(3, 2, 1));
+        for (from, to) in [(0, 1), (1, 2), (2, 3)] {
+            g.connections.push(Connection {
+                from: Port {
+                    node: from,
+                    index: 0,
+                },
+                to: Port { node: to, index: 0 },
+            });
+        }
+        // The skip: n1 → Output, two levels past n1.
+        g.connections.push(Connection {
+            from: Port { node: 1, index: 0 },
+            to: Port { node: 3, index: 1 },
+        });
+        g.finalize();
+        let m = super::topology_mermaid(&g);
+        // The skip is the wire that reaches the Output without passing n2.
+        let skip = m
+            .lines()
+            .position(|l| l.trim() == "n0 -- identity --> n3")
+            .expect("the skip is drawn");
+        let stroke = m.lines().nth(skip + 1).expect("its linkStyle follows it");
+        assert!(stroke.contains("stroke-width:2.00px"), "{stroke}");
+        assert!(
+            !m.contains("stroke-width:5.00px"),
+            "no wire is maximal: {m}"
+        );
+    }
+
+    /// The complaint this pins: a 2-hop wire used to saturate to the maximum
+    /// stroke whenever it happened to be the longest edge in the net. It must
+    /// now be a modest ramp step, the same width in every net.
+    #[test]
+    fn wire_thickness_is_absolute_per_hop_not_normalized_per_net() {
+        assert!(
+            (wire_stroke(1) - 0.5).abs() < 1e-6,
+            "adjacent boxes are hairlines"
+        );
+        assert!(
+            (wire_stroke(2) - 1.25).abs() < 1e-6,
+            "2 hops: {}",
+            wire_stroke(2)
+        );
+        assert!(wire_stroke(2) < 2.0, "a short skip may not read as a trunk");
+        // Strictly monotone until the cap, then flat.
+        for hop in 1..9 {
+            assert!(wire_stroke(hop + 1) >= wire_stroke(hop), "hop {hop}");
+        }
+        assert!((wire_stroke(12) - 5.0).abs() < 1e-6, "the ramp caps");
+        assert!((wire_stroke(7) - 5.0).abs() < 1e-6, "cap reached at 7");
+    }
 }
