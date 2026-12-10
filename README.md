@@ -77,10 +77,10 @@ better, so rank 1 holds the largest centre._
 
 | net | window centre | rank |
 |---|---:|---:|
-| A | 0.3594 | 1 |
-| B | 0.2812 | 2 |
-| C | 0.2031 | 3 |
-| D | 0.1875 | 4 |
+| A | 2.23 | 1 |
+| B | 2.16 | 2 |
+| C | 2.25 | 3 |
+| D | 2.31 | 4 |
 <!-- /gen:leaders -->
 
 Ten nets means ten of these numbers, recomputed as readings arrive. Nothing is
@@ -89,7 +89,11 @@ averaged across nets, and no net is compared on a batch another net did not see.
 ### Layer 3 — Now a ranking, and a way out
 
 The ranking gives the field an order. When a replacement slot opens, the weakest
-net is the first to go — D, above, is the obvious candidate.
+net is the first to go — but "weakest" is read with the update count beside it:
+the default cull takes the weak net that has ALREADY spent its updates, so a
+newborn that has not been paid yet outranks it and gets its updates before its
+tombstone. (`--crossover-cull-policy` / `--mutation-cull-policy`: `least_fit_most_updates`
+is the default, `least_fit` is the purely merit-based arm.)
 
 The timing is worth saying plainly: **at the top of a clock, gras uses the
 readings it already has to decide who leaves; then the survivors step.** A net
@@ -120,10 +124,10 @@ race.
 
 Here is the layer that changed the old picture. By default, a live net is not
 guaranteed an update on a given clock. It gets a **training ticket** with some
-probability, scaled by how well it ranks and how few
-updates it has had. The default ticket pays the fittest net that has trained
-least — the promising newcomer gets the floor time, the comfortable leader
-sometimes rests.
+probability, scaled by how well it ranks and how few updates it has had. The
+default ticket (`least_fit_fewest_updates`) pays the BOTTOM of the field that has
+trained least — the ladder back up is funded from below, where a weak net still
+has updates to spend, while the comfortable leader sometimes rests.
 
 If the ticket is denied, the net idles: no train batch, no eval batch, no new
 reading. (Set `learn_only` and it still acts and is measured, just without the
@@ -162,7 +166,7 @@ _From the same run as the table above: 55 rows over 10 clocks._
 | `engine.json` | seed, config, trainer recipe | seed 13827759280116606227, 10 clocks |
 | `history.csv` | one row per live net per clock | 55 rows |
 | `nets/<hash>.json` | the blueprints | 10 files |
-| `final-field.csv` | the stopping table | 10 rows — 8 ranked, 2 unmeasured; top `F = 0.3594` |
+| `final-field.csv` | the stopping table | 10 rows — 8 ranked, 2 unmeasured; top `F = 2.23` |
 | `champions.json` | the ranking the next run can inherit | 1 |
 <!-- /gen:artifacts -->
 
@@ -205,9 +209,9 @@ not enough to search. The examples set their own, much larger budgets.
   reporting around them.
 - **Steady beats lucky.** The median window means one lucky batch cannot promote
   a net or one bad batch bury it.
-- **Runs compound.** A run ends with a ranked `champions.json`; when
-  `champion_previous_load` is on (the engine default), a compatible next run can
-  start from those champions. The examples turn it off by default.
+- **Runs compound.** A run ends with a ranked `champions.json`; with
+  `champion_previous_load` turned on (off by default, in the crate and in every
+  example), a compatible next run can start from those champions.
 - **A recipe by name.** Losses, optimizers, learning-rate schedules and
   metrics/fitnesses ship built in — as enums and closures in Rust.
 
@@ -265,7 +269,13 @@ source env_setup.sh cuda    # CUDA: skips directories without libtorch_cuda.so
   `[vocab, 32]` embedding table reading token **ids** instead of one-hot rows —
   no `[batch, time, vocab]` tensor, so a larger vocabulary stays buildable.
   `--body-pool linear` restores the dense baseline, `--emb 0` restores one-hot,
-  and `--fitness loss` ranks on the NLL instead of next-token accuracy.
+  and `--fitness loss` ranks on the NLL instead of next-token accuracy
+  (`--fitness soft` ranks on the gold token's mean probability — no accuracy
+  lattice, so nets that agree on the hit count stop tying). `--attn-ffn false`
+drops the residual SwiGLU block for the historical attention-only body,
+  `--loss-balance 0.5` re-weights the training NLL by inverse character
+  frequency, `--lr-schedule cosine(0.1)` picks the schedule, and `--sample 0.8`
+  draws the generation card from the net's softmax instead of greedy argmax.
 - API docs: **https://docs.rs/gras** · repository:
   **https://github.com/maulberto3/gras**
 
