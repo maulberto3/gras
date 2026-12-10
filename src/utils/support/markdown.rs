@@ -689,6 +689,7 @@ mod tests {
         let mut g = Topology::new(
             7,
             Some(TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(3),
                 output_dim: Some(1),
                 ..Default::default()
@@ -726,6 +727,7 @@ mod tests {
         let mut g = Topology::new(
             9,
             Some(TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(4),
                 output_dim: Some(1),
                 dropout_prob: 0.0,
@@ -789,6 +791,7 @@ mod tests {
         let mut g = Topology::new(
             12,
             Some(TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(4),
                 output_dim: Some(1),
                 dropout_prob: 0.0,
@@ -844,6 +847,7 @@ mod tests {
         let mut g = Topology::new(
             11,
             Some(TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(3),
                 output_dim: Some(1),
                 dropout_prob: 0.0,
@@ -896,6 +900,7 @@ mod tests {
         let mut g = Topology::new(
             0,
             Some(TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(3),
                 output_dim: Some(1),
                 ..Default::default()
@@ -974,6 +979,7 @@ mod tests {
         let mut g = Topology::new(
             11,
             Some(TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(4),
                 output_dim: Some(2),
                 ..Default::default()
@@ -1019,6 +1025,7 @@ mod tests {
         let mut g = Topology::new(
             21,
             Some(TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(4),
                 output_dim: Some(1),
                 dropout_prob: 0.0,
@@ -1083,6 +1090,7 @@ mod tests {
         let mut g = Topology::new(
             22,
             Some(TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(4),
                 output_dim: Some(4),
                 dropout_prob: 0.0,
@@ -1132,6 +1140,7 @@ mod tests {
         let mut g = Topology::new(
             23,
             Some(TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(12),
                 output_dim: Some(12),
                 dropout_prob: 0.0,

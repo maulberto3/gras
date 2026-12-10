@@ -413,6 +413,7 @@ mod tests {
         use crate::graph::topology::{Connection, Port, TopologyOptions};
 
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(8),
             output_dim: Some(4),
             seq_len: Some(4),

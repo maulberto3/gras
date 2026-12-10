@@ -557,6 +557,8 @@ impl CoreEngine {
             window: self.config.ranking.smoothing_window,
             mean_type: self.config.ranking.mean_type,
             legs: self.config.lottery.train_ticket,
+            cross_cull: self.config.evolution.crossover_cull_policy,
+            mut_cull: self.config.evolution.mutation_cull_policy,
             p_min: self.train_merit_p_min(),
             p_max: self.train_merit_p_max(),
             tilt: self.lottery_tilt(),
@@ -731,6 +733,10 @@ impl CoreEngine {
                 *cell = u_cell.to_string();
             } else if cell == COL_TICKET {
                 *cell = ticket.to_string();
+            } else if cell == COL_CULL_CROSS {
+                *cell = cross_cull_column(self.config.evolution.crossover_cull_policy).to_string();
+            } else if cell == COL_CULL_MUT {
+                *cell = mut_cull_column(self.config.evolution.mutation_cull_policy).to_string();
             }
             // BREAK the label at every joint: the header is the widest thing in the table, so its
             // height is what buys the rows their width.
@@ -867,17 +873,10 @@ impl CoreEngine {
             // Mean hidden width is a MEASURED number like every other cell, so it takes the band
             // rule (`fmt_cell`) instead of a hand-picked `{:.1}` — a 3.5-wide net used to print
             shape.map(|s| fmt_cell(s.dim)).unwrap_or_else(dash),
-            // ── how it is RANKED ─────────────────────────────────────── ONE number: `F`, the
-            // window's centre — the value `WindowStats::score` returns, plus any
-            // `selection_metrics` terms (the Summ line names those). The centre column and the
-            // diagnostic spread column that used to sit to its left were dropped 2026-11-14: with
-            // nothing charging a spread, the centre printed `F`'s own number twice and the spread
-            // (`σ`, `1.4826·MAD`) was a statistic no cell reads.
-            score.map(fmt_cell).unwrap_or_else(dash),
         ];
-        // ── the trainer's own held-out loss, beside the score it is NOT ── `F` is what the
-        // run ranked (accuracy on MNIST, NLL on NLP); `L` is what the optimizer minimized.
-        // Report-only, and only present when a supervised trainer reports one: the header
+        // ── the trainer's own held-out loss, immediately LEFT of the score it is NOT ── `L` is
+        // what the optimizer minimized; `F` is what the run ranked (accuracy on MNIST, NLL on
+        // NLP). Report-only, and only present when a supervised trainer reports one: the header
         // and the row read the SAME plan, so an RL run cannot grow a cell it has no column for.
         if row.plan.columns.contains(&COL_LOSS) {
             cells.push(
@@ -887,8 +886,15 @@ impl CoreEngine {
                     .unwrap_or_else(dash),
             );
         }
+        // ── how it is RANKED ─────────────────────────────────────── ONE number: `F`, the
+        // window's centre — the value `WindowStats::score` returns, plus any
+        // `selection_metrics` terms (the Summ line names those). The centre column and the
+        // diagnostic spread column that used to sit beside it were dropped 2026-11-14: with
+        // nothing charging a spread, the centre printed `F`'s own number twice and the spread
+        // (`σ`, `1.4826·MAD`) was a statistic no cell reads.
+        cells.push(score.map(fmt_cell).unwrap_or_else(dash));
         cells.extend([
-            // ── the whole-run trend, immediately right of the loss ── `F` is where the net is
+            // ── the whole-run trend, immediately right of `F` ── `F` is where the net is
             // NOW (its last `n = min(B, K)` readings); `S` is the least-squares line through EVERY
             // reading it ever took, per READING and not per clock, so a starved net's gaps cost it
             // nothing and a net measured 5 times is comparable with one measured 80. Report-only:
@@ -924,7 +930,39 @@ impl CoreEngine {
         }
         // The chance the coin gave this net on the LAST dealt clock — the same `p_eff` the debug
         // card prints.
-        cells.push(self.stop_ticket_p(row.hash, row.lottery, score));
+        let p_cell = self.stop_ticket_p(row.hash, row.lottery, score);
+        cells.push(p_cell.clone());
+        // ── what the NEXT slot takes, per channel ── `T` is who the coin PAYS; `V` is who the cull
+        // EVICTS, on the same graded clock and the same field. The cell is read off the cull's OWN
+        // selector arithmetic, so a reader can SEE the victim before the slot is taken, and the
+        // column cannot disagree with the net the selector would actually pick.
+        let badness = parts.map(|(f, _, _)| {
+            if self.config.lottery.train_ticket.fitness_inverted() {
+                f
+            } else {
+                1.0 - f
+            }
+        });
+        let cross_cull = match self.config.evolution.crossover_cull_policy {
+            crate::engine::config::CrossCullPolicy::Random => None,
+            // The cull reads the SAME `p` the ticket cell prints: the coin's favourite is the victim.
+            crate::engine::config::CrossCullPolicy::MostTickets => Some(p_cell.clone()),
+            crate::engine::config::CrossCullPolicy::LeastFit => badness.map(fmt_cell),
+            crate::engine::config::CrossCullPolicy::LeastFitMostUpdates => self
+                .train_lottery_spent_fraction(row.hash, row.lottery, score)
+                .map(fmt_cell),
+        };
+        // The mutation channel has its OWN policy, so it gets its own read of the same three numbers.
+        let mut_cull = match self.config.evolution.mutation_cull_policy {
+            crate::engine::config::MutationCullPolicy::Random => None,
+            crate::engine::config::MutationCullPolicy::MostTickets => Some(p_cell),
+            crate::engine::config::MutationCullPolicy::LeastFit => badness.map(fmt_cell),
+            crate::engine::config::MutationCullPolicy::LeastFitMostUpdates => self
+                .train_lottery_spent_fraction(row.hash, row.lottery, score)
+                .map(fmt_cell),
+        };
+        cells.push(cross_cull.unwrap_or_else(dash));
+        cells.push(mut_cull.unwrap_or_else(dash));
         // `A` — clocks lived, inclusive of the birth clock — closes the ranking run beside the ticket: `T` is the chance per clock, `A` how many clocks this net was there to be…
         cells.push(age.to_string());
         // ── what its learning COST ─────────────────────────────────────

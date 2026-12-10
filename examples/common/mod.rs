@@ -158,7 +158,7 @@ pub struct EngineArgs {
     pub learn_only: bool,
 
     // ── Culling, shields and recovery ────────────────────────────────────────
-    /// Crossover victim: `highest_ticket_chance` (the coin's favourite), `lowest_fitness`, `lowest_fitness_most_updates` (evidence) or `random`.
+    /// Crossover victim: `least_fit_most_updates` (default — weakest net that has already spent its updates), `least_fit`, `most_tickets` (the coin's favourite) or `random`.
     #[arg(
         long,
         value_name = "POLICY",
@@ -167,7 +167,7 @@ pub struct EngineArgs {
     )]
     pub crossover_cull_policy: CrossCullPolicy,
 
-    /// Mutation/immigrant victim: the same four arms as the crossover channel.
+    /// Mutation/immigrant victim: the same four arms, same default (`least_fit_most_updates`) as the crossover channel.
     #[arg(
         long,
         value_name = "POLICY",
@@ -445,8 +445,8 @@ pub struct EngineArgs {
         long,
         value_name = "BOOL",
         num_args = 0..=1,
-        // Bare `--champion-previous-load` means ON (this is the flag an earlier hard-coded
-        // `false` in `engine_config` made inert); `--champion-previous-load false` turns it off.
+        // OFF by default: a bare `--champion-previous-load` opts IN to seeding from a
+        // previous run (`--champion-previous-load false` is the same as omitting it).
         default_missing_value = "true",
         default_value_t = false,
         help_heading = "Elites & artifacts"

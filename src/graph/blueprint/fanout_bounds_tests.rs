@@ -10,6 +10,7 @@ mod fanout_bounds_tests {
         // count past the configured maximum (fan-in rescue only uses declared ports).
         for seed in 0..60 {
             let opts = TopologyOptions {
+                attn_ffn: false,
                 min_hidden_inputs_per_node: 2,
                 max_hidden_inputs_per_node: 3,
                 min_hidden_outputs_per_node: 2,
@@ -39,6 +40,7 @@ mod fanout_bounds_tests {
     fn input_reach_trades_input_width_for_depth() {
         let build = |seed: usize, reach: f32| {
             let opts = TopologyOptions {
+                attn_ffn: false,
                 topology_seed: seed,
                 input_dim: Some(4),
                 output_dim: Some(1),
@@ -158,6 +160,7 @@ mod fanout_bounds_tests {
         // Exclusive is a true partition: every feature lands in exactly one port,
         // no two branches can ever see the same feature.
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(6),
             output_dim: Some(1),
             ..Default::default()
@@ -186,6 +189,7 @@ mod fanout_bounds_tests {
         // Random flips an independent coin per (port, feature), then repairs every feature
         // nobody picked: overlap stays allowed, but no input may be invisible.
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(8),
             output_dim: Some(1),
             ..Default::default()
@@ -222,6 +226,7 @@ mod fanout_bounds_tests {
     #[test]
     fn chunks_are_balanced_contiguous_and_ordered() {
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(7),
             output_dim: Some(1),
             ..Default::default()
@@ -245,6 +250,7 @@ mod fanout_bounds_tests {
     #[test]
     fn a_broken_chunks_claim_is_relabelled_crossover() {
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(4),
             output_dim: Some(1),
             ..Default::default()
@@ -275,6 +281,7 @@ mod fanout_bounds_tests {
     #[test]
     fn feature_masks_are_refused_off_the_input_node_and_at_the_wrong_width() {
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(4),
             output_dim: Some(1),
             ..Default::default()
@@ -316,6 +323,7 @@ mod fanout_bounds_tests {
         // Crossover re-finalizes both parents, and those parents already carry masks from their own
         // build.
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(4),
             output_dim: Some(1),
             ..Default::default()
@@ -346,6 +354,7 @@ mod fanout_bounds_tests {
         // The split is genome, so the masks must come back identical from the blueprint JSON —
         // file (not the weights) is also the Python side of the contract, so the field has
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(4),
             output_dim: Some(1),
             ..Default::default()
@@ -389,6 +398,7 @@ mod fanout_bounds_tests {
     #[test]
     fn install_feature_masks_maps_rows_and_seeds_new_ports_on_a_donor_view() {
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(4),
             output_dim: Some(1),
             ..Default::default()
@@ -429,6 +439,7 @@ mod fanout_bounds_tests {
     #[test]
     fn install_feature_masks_with_no_rows_leaves_the_net_unsplit() {
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(4),
             output_dim: Some(1),
             ..Default::default()
@@ -450,6 +461,7 @@ mod fanout_bounds_tests {
     #[test]
     fn installing_inherited_rows_stamps_a_matching_policy() {
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(4),
             output_dim: Some(1),
             ..Default::default()
@@ -493,6 +505,7 @@ mod fanout_bounds_tests {
     #[test]
     fn a_cover_all_port_beside_a_partition_is_not_labelled_exclusive() {
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(4),
             output_dim: Some(1),
             ..Default::default()
@@ -543,6 +556,7 @@ mod fanout_bounds_tests {
     #[test]
     fn loading_a_topology_with_rows_and_no_policy_repairs_the_label() {
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(4),
             output_dim: Some(1),
             ..Default::default()

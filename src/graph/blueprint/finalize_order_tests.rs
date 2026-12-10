@@ -55,6 +55,7 @@ mod finalize_order_tests {
         // The wiring model: a port is a socket, not a bucket.
         for seed in 0..40 {
             let opts = TopologyOptions {
+                attn_ffn: false,
                 topology_seed: seed,
                 input_dim: Some(4),
                 output_dim: Some(1),
@@ -187,6 +188,7 @@ mod finalize_order_tests {
         // Narrow port ranges so the pivot gate actually finds matches, and a fresh
         // `topology_seed` per iteration so the two bodies are not the same two every time.
         let base = TopologyOptions {
+            attn_ffn: false,
             min_hidden_num_nodes: 2,
             max_hidden_num_nodes: 6,
             min_hidden_inputs_per_node: 1,
@@ -196,6 +198,7 @@ mod finalize_order_tests {
             ..TopologyOptions::default()
         };
         let opts = |seed: u64| TopologyOptions {
+            attn_ffn: false,
             topology_seed: seed as usize,
             ..base.clone()
         };

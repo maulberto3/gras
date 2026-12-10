@@ -9,17 +9,19 @@ use crate::engine::core::CoreEngine;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum CrossCullPolicy {
-    /// **LowestFitness** — evict the net with the lowest smoothed fitness; strictly
-    /// merit-based. Risk: the population can ossify around one lineage.
-    LowestFitness,
+    /// **LeastFit** — evict the net with the lowest smoothed fitness; strictly
+    /// merit-based. Risk: the population can ossify around one lineage, and it is
+    /// the arm that kills a NEWBORN: a fresh net has one reading and no updates, so
+    /// it is the lowest-fitness net by construction.
+    LeastFit,
     /// **Random** — evict a uniformly random live net; keeps slots turning over and
     /// prevents a long-lived leader from starving diversity. Risk: losing a strong net.
     Random,
-    /// **HighestTicketChance** — evict the net the coin pays MOST: the highest ticket chance `p = p_min + (p_max - p_min) x f` among the graded nets, deterministic with the…
-    HighestTicketChance,
-    /// **LowestFitnessMostUpdates** — evict the net with the highest `Fm⁻ × (1 − Um⁻)`: the lowest-fitness net that has ALSO spent its updates.
+    /// **MostTickets** — evict the net the coin pays MOST: the highest ticket chance `p = p_min + (p_max - p_min) x f` among the graded nets, deterministic with the…
+    MostTickets,
+    /// **LeastFitMostUpdates** — evict the net with the highest `Fm⁻ × (1 − Um⁻)`: the lowest-fitness net that has ALSO spent its updates. The crate default: a weak net the lottery has NOT paid yet outranks a weak net that trained and stayed weak, so a newborn gets its updates before it gets a tombstone.
     #[default]
-    LowestFitnessMostUpdates,
+    LeastFitMostUpdates,
 }
 
 impl std::fmt::Display for CrossCullPolicy {
@@ -36,12 +38,14 @@ impl std::str::FromStr for CrossCullPolicy {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "lowest_fitness" | "worst" => Ok(Self::LowestFitness),
+            "least_fit" | "lowest_fitness" | "worst" => Ok(Self::LeastFit),
             "random" => Ok(Self::Random),
-            "highest_ticket_chance" | "unfed" => Ok(Self::HighestTicketChance),
-            "lowest_fitness_most_updates" | "spent" => Ok(Self::LowestFitnessMostUpdates),
+            "most_tickets" | "highest_ticket_chance" | "unfed" => Ok(Self::MostTickets),
+            "least_fit_most_updates" | "lowest_fitness_most_updates" | "spent" => {
+                Ok(Self::LeastFitMostUpdates)
+            }
             _ => Err(format!(
-                "{s}: expected lowest_fitness, random, highest_ticket_chance or lowest_fitness_most_updates"
+                "{s}: expected least_fit, random, most_tickets or least_fit_most_updates"
             )),
         }
     }
@@ -49,22 +53,27 @@ impl std::str::FromStr for CrossCullPolicy {
 
 impl CrossCullPolicy {
     /// The tag `cull_net` writes on the victim's tombstone.
+    ///
+    /// FROZEN IDs: these strings predate the 2026-12 rename of the variants, and they stay.
+    /// `created_from` is matched by prefix (`breed::evolve`), and a tombstone already on disk
+    /// names the arm it was culled by — re-spelling an ID would re-read old runs as a different
+    /// arm. The vocabularies a USER types are the enum's `Display`/`FromStr`; these are keys.
     pub(crate) fn cull_reason(self) -> &'static str {
         match self {
-            CrossCullPolicy::LowestFitness => "crossover-lowest-fitness",
+            CrossCullPolicy::LeastFit => "crossover-lowest-fitness",
             CrossCullPolicy::Random => "crossover-random",
-            CrossCullPolicy::HighestTicketChance => "crossover-highest-ticket-chance",
-            CrossCullPolicy::LowestFitnessMostUpdates => "crossover-lowest-fitness-most-updates",
+            CrossCullPolicy::MostTickets => "crossover-highest-ticket-chance",
+            CrossCullPolicy::LeastFitMostUpdates => "crossover-lowest-fitness-most-updates",
         }
     }
 
     /// The parenthetical the roll line prints after the victim's score.
     pub(crate) fn victim_note(self, live_before: usize) -> String {
         match self {
-            CrossCullPolicy::LowestFitness => format!("lowest score of {live_before}"),
+            CrossCullPolicy::LeastFit => format!("lowest score of {live_before}"),
             CrossCullPolicy::Random => "random draw".to_string(),
-            CrossCullPolicy::HighestTicketChance => format!("fewest tickets of {live_before}"),
-            CrossCullPolicy::LowestFitnessMostUpdates => format!("most spent of {live_before}"),
+            CrossCullPolicy::MostTickets => format!("fewest tickets of {live_before}"),
+            CrossCullPolicy::LeastFitMostUpdates => format!("most spent of {live_before}"),
         }
     }
 }
@@ -74,17 +83,18 @@ impl CrossCullPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum MutationCullPolicy {
-    /// **LowestFitness** — evict the net with the lowest smoothed fitness, deterministically
-    /// (mirrors [`CrossCullPolicy::LowestFitness`]).
-    LowestFitness,
+    /// **LeastFit** — evict the net with the lowest smoothed fitness, deterministically
+    /// (mirrors [`CrossCullPolicy::LeastFit`]). Risk: a newborn, which is the lowest-fitness
+    /// net until it has been paid, is exactly the victim.
+    LeastFit,
     /// **Random** — evict a uniformly random live net, at the cost of occasionally
     /// losing a good one.
     Random,
-    /// **HighestTicketChance** — the SAME selector as [`CrossCullPolicy::HighestTicketChance`]: evict the net the train-eval lottery pays the most (the highest `p` among the…
-    HighestTicketChance,
-    /// **LowestFitnessMostUpdates** — the SAME selector as [`CrossCullPolicy::LowestFitnessMostUpdates`]: evict the net with the highest `Fm⁻ × (1 − Um⁻)`, so the slot goes to…
+    /// **MostTickets** — the SAME selector as [`CrossCullPolicy::MostTickets`]: evict the net the train-eval lottery pays the most (the highest `p` among the…
+    MostTickets,
+    /// **LeastFitMostUpdates** — the SAME selector as [`CrossCullPolicy::LeastFitMostUpdates`] and the crate default on both channels: evict the net with the highest `Fm⁻ × (1 − Um⁻)`, so the slot goes to…
     #[default]
-    LowestFitnessMostUpdates,
+    LeastFitMostUpdates,
 }
 
 impl std::fmt::Display for MutationCullPolicy {
@@ -100,12 +110,14 @@ impl std::str::FromStr for MutationCullPolicy {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "lowest_fitness" | "worst" => Ok(Self::LowestFitness),
+            "least_fit" | "lowest_fitness" | "worst" => Ok(Self::LeastFit),
             "random" => Ok(Self::Random),
-            "highest_ticket_chance" | "unfed" => Ok(Self::HighestTicketChance),
-            "lowest_fitness_most_updates" | "spent" => Ok(Self::LowestFitnessMostUpdates),
+            "most_tickets" | "highest_ticket_chance" | "unfed" => Ok(Self::MostTickets),
+            "least_fit_most_updates" | "lowest_fitness_most_updates" | "spent" => {
+                Ok(Self::LeastFitMostUpdates)
+            }
             _ => Err(format!(
-                "{s}: expected lowest_fitness, random, highest_ticket_chance or lowest_fitness_most_updates"
+                "{s}: expected least_fit, random, most_tickets or least_fit_most_updates"
             )),
         }
     }
@@ -115,10 +127,10 @@ impl MutationCullPolicy {
     /// The parenthetical the immigrant line prints after the victim's score.
     pub(crate) fn victim_note(self, live_before: usize) -> String {
         match self {
-            MutationCullPolicy::LowestFitness => format!("lowest score of {live_before}"),
+            MutationCullPolicy::LeastFit => format!("lowest score of {live_before}"),
             MutationCullPolicy::Random => "random draw".to_string(),
-            MutationCullPolicy::HighestTicketChance => format!("fewest tickets of {live_before}"),
-            MutationCullPolicy::LowestFitnessMostUpdates => format!("most spent of {live_before}"),
+            MutationCullPolicy::MostTickets => format!("fewest tickets of {live_before}"),
+            MutationCullPolicy::LeastFitMostUpdates => format!("most spent of {live_before}"),
         }
     }
 }
@@ -127,12 +139,10 @@ impl CoreEngine {
     /// The crossover channel's victim, per the configured policy.
     pub(crate) fn select_crossover_victim(&self, clock: usize) -> TensorResult<Option<String>> {
         match self.config.evolution.crossover_cull_policy {
-            CrossCullPolicy::LowestFitness => self.select_lowest_fitness_victim(),
+            CrossCullPolicy::LeastFit => self.select_least_fit_victim(),
             CrossCullPolicy::Random => self.select_random_victim(clock),
-            CrossCullPolicy::HighestTicketChance => self.select_highest_ticket_chance_victim(),
-            CrossCullPolicy::LowestFitnessMostUpdates => {
-                self.select_lowest_fitness_most_updates_victim()
-            }
+            CrossCullPolicy::MostTickets => self.select_most_tickets_victim(),
+            CrossCullPolicy::LeastFitMostUpdates => self.select_least_fit_most_updates_victim(),
         }
     }
 }
@@ -146,16 +156,14 @@ impl CoreEngine {
         roll: usize,
     ) -> TensorResult<Option<String>> {
         let picked = match self.config.evolution.mutation_cull_policy {
-            MutationCullPolicy::LowestFitness => self.mutation_victim_fallback(),
+            MutationCullPolicy::LeastFit => self.mutation_victim_fallback(),
             // The SAME selector the crossover channel's `Unfed` arm runs: the loop that starves
             // net closes on both channels, so a net the lottery never feeds loses its place
-            MutationCullPolicy::HighestTicketChance => {
-                self.select_highest_ticket_chance_victim()?
-            }
+            MutationCullPolicy::MostTickets => self.select_most_tickets_victim()?,
             // And `Spent` is the same pairing on the evidence side: the worst net that has already
             // spent its updates goes, whichever channel is looking for a slot.
-            MutationCullPolicy::LowestFitnessMostUpdates => {
-                self.select_lowest_fitness_most_updates_victim()?
+            MutationCullPolicy::LeastFitMostUpdates => {
+                self.select_least_fit_most_updates_victim()?
             }
             // Salt `roll + 1`: the crossover path draws with salt 0, so a mutation
             // roll never mirrors a crossover victim.
@@ -210,9 +218,9 @@ impl CoreEngine {
 
 impl CoreEngine {
     /// The **Unfed** victim, shared by both channels' `Unfed` arm: the net with the HIGHEST ticket chance `p` this clock — deterministic, taken from the coin's own number, so…
-    pub(crate) fn select_highest_ticket_chance_victim(&self) -> TensorResult<Option<String>> {
+    pub(crate) fn select_most_tickets_victim(&self) -> TensorResult<Option<String>> {
         let Some(frame) = self.lottery_frame() else {
-            return self.select_lowest_fitness_victim();
+            return self.select_least_fit_victim();
         };
         // THE HIGHEST TICKET CHANCE GOES: the victim is the net the coin is about to pay the most, read off the SAME `p = p_min + (p_max − p_min) × f` the step draws against.
         let mut worst: Option<(String, f32)> = None;
@@ -236,14 +244,14 @@ impl CoreEngine {
         // to `worst` instead of inventing a ranking — what it did before the lottery existed.
         match worst {
             Some((h, _)) => Ok(Some(h)),
-            None => self.select_lowest_fitness_victim(),
+            None => self.select_least_fit_victim(),
         }
     }
 
-    /// The **LowestFitnessMostUpdates** victim, shared by both channels' arm of that name: the net with the HIGHEST `Fm⁻ × (1 − Um)` — lowest-fitness AND most spent, so the…
-    pub(crate) fn select_lowest_fitness_most_updates_victim(&self) -> TensorResult<Option<String>> {
+    /// The **LeastFitMostUpdates** victim, shared by both channels' arm of that name: the net with the HIGHEST `Fm⁻ × (1 − Um)` — lowest-fitness AND most spent, so the…
+    pub(crate) fn select_least_fit_most_updates_victim(&self) -> TensorResult<Option<String>> {
         let Some(frame) = self.lottery_frame() else {
-            return self.select_lowest_fitness_victim();
+            return self.select_least_fit_victim();
         };
         let mut worst: Option<(String, f32)> = None;
         for h in self.state.live_hashes() {
@@ -261,17 +269,17 @@ impl CoreEngine {
                 worst = Some((h, spent));
             }
         }
-        // Nobody graded: degrade to `lowest_fitness` rather than inventing a ranking, as the
+        // Nobody graded: degrade to `least_fit` rather than inventing a ranking, as the
         // ticket arm does.
         match worst {
             Some((h, _)) => Ok(Some(h)),
-            None => self.select_lowest_fitness_victim(),
+            None => self.select_least_fit_victim(),
         }
     }
 
     /// The crossover Worst-policy victim: the worst net that has served its
     /// crossover probation. `None` when nobody is cullable (shield is HARD).
-    pub(crate) fn select_lowest_fitness_victim(&self) -> TensorResult<Option<String>> {
+    pub(crate) fn select_least_fit_victim(&self) -> TensorResult<Option<String>> {
         Ok(self
             .worst_nets_by_smoothed_fitness(self.state.live_count())?
             .into_iter()
@@ -288,15 +296,12 @@ mod spelling_pins {
     #[test]
     fn cull_policy_spellings_hold() {
         for (v, s) in [
-            (CrossCullPolicy::LowestFitness, "lowest_fitness"),
+            (CrossCullPolicy::LeastFit, "least_fit"),
             (CrossCullPolicy::Random, "random"),
+            (CrossCullPolicy::MostTickets, "most_tickets"),
             (
-                CrossCullPolicy::HighestTicketChance,
-                "highest_ticket_chance",
-            ),
-            (
-                CrossCullPolicy::LowestFitnessMostUpdates,
-                "lowest_fitness_most_updates",
+                CrossCullPolicy::LeastFitMostUpdates,
+                "least_fit_most_updates",
             ),
         ] {
             assert_eq!(v.to_string(), s);
@@ -306,7 +311,7 @@ mod spelling_pins {
         assert!(
             CrossCullPolicy::from_str("nope")
                 .unwrap_err()
-                .contains("expected lowest_fitness")
+                .contains("expected least_fit")
         );
     }
 }

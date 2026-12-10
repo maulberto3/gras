@@ -264,6 +264,7 @@ mod tests {
 
     fn tiny_config(pop: usize) -> RaceConfig {
         let opts = crate::graph::topology::TopologyOptions {
+            attn_ffn: false,
             // Deliberately tiny topology space: 1 hidden node, 1 dim ⇒ collisions
             // are guaranteed, which is exactly what the gate must handle.
             min_hidden_num_nodes: 1,
@@ -285,6 +286,7 @@ mod tests {
     #[test]
     fn founders_carry_per_port_activations() {
         let opts = crate::graph::topology::TopologyOptions {
+            attn_ffn: false,
             min_hidden_num_nodes: 2,
             max_hidden_num_nodes: 2,
             min_hidden_outputs_per_node: 3,
@@ -512,6 +514,7 @@ mod tests {
         // End-to-end through the real engine draw: with the policy on, every founder must carry
         // masks whose length matches the POST-finalize port count (a stale port count is exactly
         let opts = crate::graph::topology::TopologyOptions {
+            attn_ffn: false,
             min_hidden_num_nodes: 4,
             max_hidden_num_nodes: 4,
             input_dim: Some(3),
@@ -574,6 +577,7 @@ mod tests {
     #[test]
     fn the_default_pool_puts_all_four_policies_in_one_population() {
         let opts = crate::graph::topology::TopologyOptions {
+            attn_ffn: false,
             min_hidden_num_nodes: 4,
             max_hidden_num_nodes: 4,
             input_dim: Some(3),

@@ -75,6 +75,46 @@ pub fn next_token_accuracy(pred: &Variable, y: &Variable) -> Result<f32> {
     Ok(hits as f32 / picked.len() as f32)
 }
 
+/// Mean probability the net puts on the token that actually came next.
+///
+/// eli5: `next_token_accuracy` is a coin flip per position — right or wrong —
+/// so it can only land on `hits / positions` and ties everything that agrees on
+/// the count. This scores the SAME positions with the probability the gold
+/// token was given, so a net that is barely top-1 and one that is confidently
+/// right stop looking identical. Range 0–1, higher = better, no lattice.
+///
+/// Note it is the ARITHMETIC mean of `p(gold)`, not `exp(-nll)`: the latter is
+/// the geometric mean and always the smaller of the two (Jensen), so a run that
+/// ranks on this will read slightly higher than `e^-loss` on the same batch.
+pub fn next_token_mean_prob(pred: &Variable, y: &Variable) -> Result<f32> {
+    let shape = pred.data().shape().to_vec();
+    if shape.len() != 3 {
+        return Err(flodl::tensor::TensorError::new(&format!(
+            "next_token_mean_prob expects [batch, time, vocab], got {shape:?}"
+        )));
+    }
+    let y_shape = y.data().shape().to_vec();
+    if y_shape != [shape[0], shape[1]] || y.data().dtype() != flodl::DType::Int64 {
+        return Err(flodl::tensor::TensorError::new(&format!(
+            "next_token_mean_prob expects Int64 targets [batch, time] = {:?}, got {:?} {:?}",
+            [shape[0], shape[1]],
+            y.data().dtype(),
+            y_shape
+        )));
+    }
+    // eli5: an empty batch has no probability mass to average.
+    if shape[0] * shape[1] == 0 {
+        return Ok(0.0);
+    }
+    // eli5: log-softmax keeps the numbers stable for very confident or very
+    // wrong logits; one exp brings the gold probability back, and the mean
+    // over positions is the score.
+    let log_p = pred.data().log_softmax(-1)?; // [batch, time, vocab]
+    let index = y.data().reshape(&[shape[0], shape[1], 1])?; // gather wants the same rank
+    let gold = log_p.gather(-1, &index)?.reshape(&[shape[0], shape[1]])?;
+    Ok(gold.exp()?.mean()?.item()? as f32)
+}
+
 /// Macro F1 from argmax class vectors (per-class F1 averaged over classes).
 pub fn f1_score(pred: &Variable, y: &Variable) -> Result<f32> {
     let (pa, ta) = argmax_classes(pred, y)?;

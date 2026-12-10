@@ -823,7 +823,10 @@ pub struct NetState {
     #[serde(default)]
     pub culled_at_step: Option<usize>,
     /// Why it left (`"crossover-lowest-fitness"` | `"crossover-random"` | `"crossover-highest-ticket-chance"` |
-    /// `"immigrant-slot"` — the crossover arm names the cull policy that chose it).
+    /// `"crossover-lowest-fitness-most-updates"` | `"immigrant-slot"` — the crossover arm names
+    /// the cull policy that chose it). These are FROZEN record IDs, not the policy spellings a
+    /// user types: `least_fit`/`most_tickets`/`least_fit_most_updates` are the flags, and a
+    /// tombstone from any run keeps the tag it was written with.
     #[serde(default)]
     pub cull_reason: Option<String>,
     /// Its window fitness MEAN at culling (or at stop for a live net — same three legs, same row
@@ -1569,15 +1572,16 @@ mod tests {
         use crate::engine::config::{CrossCullPolicy, MutationCullPolicy, RaceConfig};
         let mut cfg = RaceConfig::defaults();
         cfg.evolution.crossover_cull_policy = CrossCullPolicy::Random;
-        cfg.evolution.mutation_cull_policy = MutationCullPolicy::LowestFitnessMostUpdates;
+        cfg.evolution.mutation_cull_policy = MutationCullPolicy::LeastFitMostUpdates;
         let snap = ConfigSnapshot::from_config(&cfg, None, None);
         assert_eq!(snap.crossover_cull_policy, "random");
-        assert_eq!(snap.mutation_cull_policy, "lowest_fitness_most_updates");
+        assert_eq!(snap.mutation_cull_policy, "least_fit_most_updates");
         // …and the default run records the policy it actually culls with —
-        // `lowest_fitness_most_updates`, the `#[default]` on BOTH channels and the defaults() value.
+        // `least_fit_most_updates` (the spent arm), the `#[default]` on BOTH channels and the
+        // `defaults()` value.
         let dflt = ConfigSnapshot::from_config(&RaceConfig::defaults(), None, None);
-        assert_eq!(dflt.mutation_cull_policy, "lowest_fitness_most_updates");
-        assert_eq!(dflt.crossover_cull_policy, "lowest_fitness_most_updates");
+        assert_eq!(dflt.mutation_cull_policy, "least_fit_most_updates");
+        assert_eq!(dflt.crossover_cull_policy, "least_fit_most_updates");
     }
 
     /// The tombstone's mean was renamed (`final_smoothed_fitness` → `final_fitness_mean`); every file written before the rename must still load, or the seeding path silently…
@@ -1631,6 +1635,7 @@ mod tests {
         let mut topo = crate::graph::topology::Topology::new(
             0,
             Some(crate::graph::topology::TopologyOptions {
+                attn_ffn: false,
                 unique_source_per_target: true,
                 topology_seed: 7,
                 min_hidden_num_nodes: 1,

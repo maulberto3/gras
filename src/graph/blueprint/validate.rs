@@ -178,8 +178,10 @@ impl Topology {
         Ok(())
     }
 
-    /// Count orphaned ports: `(orphaned_inputs, orphaned_outputs)`. An orphaned input
-    /// is fed `net_input` at execution; the graph-output node's ports are excluded.
+    /// Count orphaned ports: `(orphaned_inputs, orphaned_outputs)`. An orphaned input runs on a
+    /// ZEROS block at execution; `trim_orphaned_ports` wires a node with no source at all to a
+    /// fresh Input port, so a finalized blueprint should carry none. The graph-output node's
+    /// ports are excluded.
     pub fn orphan_counts(&self) -> (usize, usize) {
         node_orphan_counts(&self.nodes, &self.connections, self.nodes.len() - 1)
     }

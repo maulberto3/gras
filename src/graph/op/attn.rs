@@ -24,6 +24,59 @@ use flodl::{DType, Device, TensorOptions, Variable};
 
 use crate::graph::op::tensor_at;
 
+/// Gated feed-forward: `down(silu(gate(x)) * up(x))`, the MLP half of a transformer
+/// block.
+///
+/// eli5: two wider projections are multiplied so one can gate the other, then a
+/// third narrows back to `d`. `m` (the inner width) is ~8/3·d — the ratio that keeps
+/// a SwiGLU's parameter count close to a plain `4·d` ReLU MLP.
+struct SwiGlu {
+    gate: Linear,
+    up: Linear,
+    down: Linear,
+}
+
+impl SwiGlu {
+    fn new(d: i64, device: Device) -> Result<Self> {
+        let m = ffn_width(d);
+        Ok(Self {
+            gate: Linear::on_device(d, m, device)?,
+            up: Linear::on_device(d, m, device)?,
+            down: Linear::on_device(m, d, device)?,
+        })
+    }
+
+    fn forward(&self, x: &Variable) -> Result<Variable> {
+        let gated = self.gate.forward(x)?.silu()?;
+        let up = self.up.forward(x)?;
+        self.down.forward(&gated.mul(&up)?)
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let mut out = self.gate.parameters();
+        out.extend(self.up.parameters());
+        out.extend(self.down.parameters());
+        out
+    }
+
+    fn named_parameters(&self) -> Vec<(String, Parameter)> {
+        let mut out = Vec::new();
+        for (label, layer) in [("gate", &self.gate), ("up", &self.up), ("down", &self.down)] {
+            for p in layer.parameters() {
+                out.push((format!("ffn.{label}.{}", p.name), p));
+            }
+        }
+        out
+    }
+}
+
+/// Inner width of a gated MLP at node width `d`: `8/3·d` rounded up to a multiple
+/// of 8, never below 16.
+fn ffn_width(d: i64) -> i64 {
+    let raw = ((d as f64 * 8.0 / 3.0).ceil() as i64).max(16);
+    (raw + 7) / 8 * 8
+}
+
 /// Attention backed by four `d -> d` projections, rope, and a causal mask.
 pub struct AttnBody {
     /// Q/K/V/out projections plus the rope table (the table is a buffer, not a
@@ -46,6 +99,9 @@ pub struct AttnBody {
     embed_dim: i64,
     /// Heads, for error messages and the JSON round-trip.
     heads: usize,
+    /// Optional residual SwiGLU after the attention: `x + attn(x) + ffn(x + attn(x))`.
+    /// `None` is the historical body (`attn(x)` only).
+    ffn: Option<SwiGlu>,
 }
 
 impl AttnBody {
@@ -61,6 +117,7 @@ impl AttnBody {
         seq_len: i64,
         device: Device,
         dtype: DType,
+        ffn: bool,
     ) -> Result<Self> {
         if d <= 0 {
             return Err(flodl::tensor::TensorError::new(
@@ -114,6 +171,11 @@ impl AttnBody {
             seq_len,
             embed_dim: d,
             heads,
+            ffn: if ffn {
+                Some(SwiGlu::new(d, device)?)
+            } else {
+                None
+            },
         })
     }
 
@@ -189,7 +251,16 @@ impl AttnBody {
                 self.embed_dim, shape[2]
             )));
         }
-        self.attn.forward_ext(x, x, x, Some(&self.mask))
+        let attended = self.attn.forward_ext(x, x, x, Some(&self.mask))?;
+        let Some(ffn) = &self.ffn else {
+            return Ok(attended);
+        };
+        // Two identity paths, MiniMind's block order: residual around attention,
+        // then residual around the MLP. Both live INSIDE the body (same width in and
+        // out), so the rest of gras still sees one `d -> d` node.
+        let after_attn = x.add(&attended)?;
+        let mlp = ffn.forward(&after_attn)?;
+        after_attn.add(&mlp)
     }
 
     /// The adapter's weight/bias (when present), then the four projections in
@@ -200,6 +271,9 @@ impl AttnBody {
             None => Vec::new(),
         };
         out.extend(self.attn.parameters());
+        if let Some(ffn) = &self.ffn {
+            out.extend(ffn.parameters());
+        }
         out
     }
 
@@ -216,6 +290,9 @@ impl AttnBody {
         }
         for p in self.attn.parameters() {
             out.push((format!("attn.{}", p.name), p));
+        }
+        if let Some(ffn) = &self.ffn {
+            out.extend(ffn.named_parameters());
         }
         out
     }
@@ -307,7 +384,11 @@ mod tests {
     use super::*;
 
     fn body(d: i64, heads: usize, t: i64) -> AttnBody {
-        AttnBody::new(d, d, heads, t, Device::CPU, DType::Float32).unwrap()
+        AttnBody::new(d, d, heads, t, Device::CPU, DType::Float32, false).unwrap()
+    }
+
+    fn block(d: i64, heads: usize, t: i64) -> AttnBody {
+        AttnBody::new(d, d, heads, t, Device::CPU, DType::Float32, true).unwrap()
     }
 
     /// `4d² + 4d`: four `d -> d` projections, each with a bias, and nothing for
@@ -317,6 +398,39 @@ mod tests {
         for d in [4i64, 8, 16] {
             let b = body(d, 2, 4);
             assert_eq!(b.n_params(), (4 * d * d + 4 * d) as usize, "d={d}");
+        }
+    }
+
+    /// A residual FFN block adds `3dm + 2m + d` parameters (`gate` and `up` are
+    /// `d -> m`, `down` is `m -> d`, each with a bias) and still hands back `d -> d`, so gras can wire it anywhere
+    /// an attention node fits.
+    #[test]
+    fn a_ffn_block_adds_the_mlp_parameters() {
+        for d in [4i64, 8, 16] {
+            let plain = body(d, 2, 4).n_params();
+            let with_ffn = block(d, 2, 4);
+            let m = ffn_width(d);
+            assert_eq!(
+                with_ffn.n_params(),
+                plain + (3 * d * m + 2 * m + d) as usize,
+                "d={d} m={m}"
+            );
+            assert!(
+                with_ffn
+                    .named_parameters()
+                    .iter()
+                    .any(|(name, _)| name == "ffn.gate.weight"),
+                "the MLP is exported under its own names"
+            );
+            let x = Variable::new(
+                Tensor::from_f32(&vec![0.3; 4 * d as usize], &[1, 4, d], Device::CPU).unwrap(),
+                false,
+            );
+            assert_eq!(
+                with_ffn.forward(&x).unwrap().data().shape(),
+                vec![1, 4, d],
+                "a block keeps the node's width"
+            );
         }
     }
 
@@ -346,18 +460,18 @@ mod tests {
     /// A head count that does not divide the width is an error, never a panic.
     #[test]
     fn bad_heads_is_an_error() {
-        assert!(AttnBody::new(8, 8, 3, 4, Device::CPU, DType::Float32).is_err());
-        assert!(AttnBody::new(8, 8, 0, 4, Device::CPU, DType::Float32).is_err());
+        assert!(AttnBody::new(8, 8, 3, 4, Device::CPU, DType::Float32, false).is_err());
+        assert!(AttnBody::new(8, 8, 0, 4, Device::CPU, DType::Float32, false).is_err());
         // 8/2 = 4 per head is even and fine; 6/2 = 3 is odd, so rope refuses it.
-        assert!(AttnBody::new(6, 6, 2, 4, Device::CPU, DType::Float32).is_err());
+        assert!(AttnBody::new(6, 6, 2, 4, Device::CPU, DType::Float32, false).is_err());
     }
 
     /// A node whose wires arrive at another width still attends: the body buys an
     /// `in -> d` adapter, and that adapter is a parameter like any other.
     #[test]
     fn a_different_input_width_adds_an_adapter() {
-        let same = AttnBody::new(8, 8, 2, 4, Device::CPU, DType::Float32).unwrap();
-        let wider = AttnBody::new(12, 8, 2, 4, Device::CPU, DType::Float32).unwrap();
+        let same = AttnBody::new(8, 8, 2, 4, Device::CPU, DType::Float32, false).unwrap();
+        let wider = AttnBody::new(12, 8, 2, 4, Device::CPU, DType::Float32, false).unwrap();
         assert_eq!(same.n_params(), 4 * 64 + 4 * 8);
         assert_eq!(
             wider.n_params(),

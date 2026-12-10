@@ -303,6 +303,7 @@ impl Network {
         let mut topo = crate::graph::topology::Topology::new(
             0,
             Some(crate::graph::topology::TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(self.input_dim),
                 output_dim: Some(self.node_dims[self.output_node].1),
                 ..Default::default()
@@ -1013,6 +1014,7 @@ mod tests {
         // one (one wire per port). Both double the Input→n1 wire, which `unique_source_per_target`
         // culls on load (this test is about unstacking), so the fixture opts out.
         let opts = crate::graph::topology::TopologyOptions {
+            attn_ffn: false,
             unique_source_per_target: false,
             input_dim: Some(2),
             output_dim: Some(1),
@@ -1075,6 +1077,7 @@ mod tests {
         // `act(W x + b)`, so the two networks cannot agree on a negative sample.
         let build = |act: Option<Activation>| {
             let opts = crate::graph::topology::TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(1),
                 output_dim: Some(1),
                 ..Default::default()
@@ -1123,6 +1126,7 @@ mod tests {
         // n1 has port 0 ReLU, port 1 Tanh; n2 receives those two DIFFERENT tensors
         // i0/i1 even though both leave the same node.
         let opts = crate::graph::topology::TopologyOptions {
+            attn_ffn: false,
             // This test is the opt-out path: with the rule off, two wires from one node into one
             // target may still carry different per-port activations.
             unique_source_per_target: false,
@@ -1420,6 +1424,7 @@ mod var_dim_test {
         // Feature 0 is masked out on EVERY Input port, so no wire in the graph can carry it: two
         // inputs differing only in feature 0 must give identical outputs.
         let opts = crate::graph::topology::TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(4),
             output_dim: Some(1),
             ..Default::default()
@@ -1481,6 +1486,7 @@ mod var_dim_test {
         // from the RAW input rank dropped TIME from the zero fallback of a node with no
         // wired port; the attention node then refused `[batch, width]`.
         let opts = crate::graph::topology::TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(8),
             output_dim: Some(8),
             seq_len: Some(4),

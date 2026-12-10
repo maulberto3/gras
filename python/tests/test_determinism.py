@@ -148,12 +148,13 @@ def check_engine_knobs() -> None:
     # The crate's default ranking family is the weighted MEDIAN (smoothing.rs:
     # `DEFAULT_MEAN_TYPE`), not the older plain-window mean.
     assert cfg.mean_type == "median", cfg
-    # The shipped pair: evict by `lowest_fitness_most_updates` and breed by
-    # `roulette` — the crate's `#[default]` variants, not the older
-    # ticket/tournament scheme these checks used to name.
+    # The shipped pair: evict the weak net that has ALREADY spent its updates
+    # (`least_fit_most_updates`, the crate's `#[default]` on both channels) and
+    # breed by `roulette` — not the older ticket/tournament scheme these checks
+    # used to name.
     assert (cfg.crossover_cull_policy, cfg.mutation_cull_policy) == (
-        "lowest_fitness_most_updates",
-        "lowest_fitness_most_updates",
+        "least_fit_most_updates",
+        "least_fit_most_updates",
     ), cfg
     assert cfg.crossover_selection == "roulette", cfg
     assert cfg.activation_pool == [] and cfg.feature_split is None, cfg
@@ -179,7 +180,7 @@ def check_engine_knobs() -> None:
             log_level="none",
             mean_type="median",
             crossover_cull_policy="random",
-            mutation_cull_policy="lowest_fitness",
+            mutation_cull_policy="least_fit",
             crossover_selection="tournament",
             tournament_size=3,
             crossover_ops_pool=["uniform"],
@@ -205,7 +206,7 @@ def check_engine_knobs() -> None:
         # Evolution knobs, under `config`.
         assert sub["mean_type"] == "median", sub
         assert sub["crossover_cull_policy"] == "random", sub
-        assert sub["mutation_cull_policy"] == "lowest_fitness", sub
+        assert sub["mutation_cull_policy"] == "least_fit", sub
         assert sub["crossover_selection"].startswith("tournament"), sub
         assert sub["crossover_ops_pool"] == ["uniform"], sub
         # Durability + probation, also under `config`.

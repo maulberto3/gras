@@ -181,6 +181,42 @@ const DISCOUNT: f32 = 0.9999;
 /// Temperature for the softmax arm — the flag's own default is the crate's `SOFTMAX_TEMPERATURE`.
 const ACTING_TEMPERATURE: f32 = gras::trainer::reinforce::SOFTMAX_TEMPERATURE;
 
+/// The `Model (RL)` recipe: how hard one update moves and how much signal one step buys.
+///
+/// eli5: the constants above are the defaults; every field is also a flag, so a run can
+/// be retuned without editing the example. `Default` is exactly those constants, which is
+/// what the wiring test asserts against.
+#[derive(Clone, Copy, Debug)]
+struct TrainKnobs {
+    learning_rate: f32,
+    grad_clip: f32,
+    matches_per_step: usize,
+    eval_matches_per_step: usize,
+}
+
+impl Default for TrainKnobs {
+    fn default() -> Self {
+        Self {
+            learning_rate: LEARNING_RATE,
+            grad_clip: GRAD_CLIP,
+            matches_per_step: MATCHES_PER_STEP,
+            eval_matches_per_step: EVAL_MATCHES_PER_STEP,
+        }
+    }
+}
+
+impl TrainKnobs {
+    /// The `Model (RL)` flags as one recipe.
+    fn from_cli(cli: &Cli) -> Self {
+        Self {
+            learning_rate: cli.lr,
+            grad_clip: cli.grad_clip,
+            matches_per_step: cli.matches_per_step,
+            eval_matches_per_step: cli.eval_matches_per_step,
+        }
+    }
+}
+
 /// The crate's REINFORCE over the world above, at this example's knobs.
 fn trainer(
     device: Device,
@@ -191,14 +227,15 @@ fn trainer(
     eval_acting: ActionRule,
     challenge_prob: f32,
     optimizer: gras::trainer::OptimizerKind,
+    knobs: TrainKnobs,
 ) -> Reinforce<CartPole> {
     Reinforce::new(CartPole::new(0.0, 0.0), device)
-        .with_learning_rate(LEARNING_RATE)
-        .with_grad_clip(GRAD_CLIP)
+        .with_learning_rate(knobs.learning_rate)
+        .with_grad_clip(knobs.grad_clip)
         // The update rule itself: Adam by default, any `--optimizer` name by request.
         .with_optimizer(optimizer)
-        .with_matches_per_step(MATCHES_PER_STEP)
-        .with_eval_matches_per_step(EVAL_MATCHES_PER_STEP)
+        .with_matches_per_step(knobs.matches_per_step)
+        .with_eval_matches_per_step(knobs.eval_matches_per_step)
         // Per-CLOCK exam (the flag's default): fresh shared starts each clock; `false` restores the era exam.
         .with_per_clock_exam(per_clock_exam)
         // What the step optimizes AND ranks on: `turns` (length) or `return` (the episode's reward total).
@@ -269,7 +306,7 @@ struct Cli {
 
     /// Clocks the best score may sit still (no gain over 0.001) before the race stops — no bar of
     /// its own, so it also fires below the bar above; `0` = no-change stop off.
-    #[arg(long, value_name = "N", default_value_t = 40, help_heading = "Stop")]
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Stop")]
     stop_patience: usize,
 
     /// Peak probability that a step fires the anti-plateau challenge; `0` disables it.
@@ -398,6 +435,27 @@ struct Cli {
         help_heading = "Search space"
     )]
     recur: bool,
+
+    /// Adam step size for the REINFORCE update.
+    #[arg(long, value_name = "F32", default_value_t = LEARNING_RATE, help_heading = "Model (RL)")]
+    lr: f32,
+
+    /// Gradient-norm clip before the optimizer step; 0 disables it.
+    #[arg(long, value_name = "F32", default_value_t = GRAD_CLIP, help_heading = "Model (RL)")]
+    grad_clip: f32,
+
+    /// Matches each net plays per step — the learning signal.
+    #[arg(long, value_name = "N", default_value_t = MATCHES_PER_STEP, help_heading = "Model (RL)")]
+    matches_per_step: usize,
+
+    /// Matches each net plays per EVAL pass — the ranking signal; raising it resolves fitness more finely.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = EVAL_MATCHES_PER_STEP,
+        help_heading = "Model (RL)"
+    )]
+    eval_matches_per_step: usize,
 
     /// What the net is told about the past: `none`, `delta` (obs − prev) or a smoothed `ema`; the fed row doubles.
     #[arg(
@@ -578,6 +636,7 @@ fn main() {
         eval_acting,
         cli.challenge_prob,
         cli.train.kind(),
+        TrainKnobs::from_cli(&cli),
     );
 
     // `--resume` continues a recorded run (its record wins); `--run-dir` names where a fresh one writes.

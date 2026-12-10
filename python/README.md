@@ -115,12 +115,12 @@ that engine accepts:
 |---|---|
 | `activation_pool` | `identity`, `relu`, `gelu`, `silu`, `selu`, `tanh`, `sigmoid`, `mish`, `leaky_relu`, `elu`, `gelu_tanh`, `softplus`, `hardswish`, `hardsigmoid`, `sin`, `cos`, `softmax`, `log_softmax` |
 | `combine_op_pool` | `add`, `mean`, `max`, `min`, `mul`, `sub`, `div` |
-| `crossover_cull_policy` | `lowest_fitness`, `random`, `highest_ticket_chance`, `lowest_fitness_most_updates` |
+| `crossover_cull_policy` | `least_fit`, `random`, `most_tickets`, `least_fit_most_updates` |
 | `crossover_ops_pool` | `one_point`, `uniform` |
 | `crossover_selection` | `roulette`, `tournament` |
 | `feature_split` | `full`, `random`, `exclusive`, `chunks` |
 | `log_level` | `none`, `summ`, `minimal`, `debug`, `trace` |
-| `mutation_cull_policy` | `lowest_fitness`, `random`, `highest_ticket_chance`, `lowest_fitness_most_updates` |
+| `mutation_cull_policy` | `least_fit`, `random`, `most_tickets`, `least_fit_most_updates` |
 | `standardize_op_pool` | `identity`, `layernorm`, `rmsnorm`, `instancenorm`, `groupnorm` |
 | `train_ticket` | `most_fit`, `most_fit_fewest_updates`, `most_fit_most_updates`, `least_fit_fewest_updates`, `least_fit_most_updates`, `least_fit` |
 

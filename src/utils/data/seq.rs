@@ -1,4 +1,4 @@
-//! Sequence data for language modelling — vocab, token windows, and the on-disk
+//! Sequence data for language modelling — vocab, token text segments, and the on-disk
 //! cache the engine loads as a plain [`Dataset`].
 //!
 //! eli5: a language model learns from `[batch, time, vocab]` blocks of text, but
@@ -12,7 +12,7 @@
 //! 1. **One token = one character.** The vocabulary is just the sorted set of
 //!    characters in the corpus, so there is no tokenizer to install, and
 //!    `vocab_size` is small enough (`≈ 65`) that one-hot rows stay cheap.
-//! 2. **A window is the unit, not a sentence.** Row `i` of the dataset is
+//! 2. **A text segment is the unit, not a sentence.** Row `i` of the dataset is
 //!    `tokens[start .. start + T]` and its target is the same slice shifted one
 //!    token left — "given these T characters, what comes next at each of the T
 //!    positions". That shape is what attention wants and what the tabular trainer
@@ -133,35 +133,35 @@ impl Vocab {
     }
 }
 
-// ── windows ───────────────────────────────────────────────────────────────
+// ── text segments ─────────────────────────────────────────────────────────
 
-/// How many windows to cut and how long each one is.
+/// How many text segments to cut and how long each one is.
 ///
-/// eli5: `seq_len` is the context the model reads; `windows` is how many rows we
-/// show it. Windows are *drawn* across the corpus rather than one per position,
-/// or a 1 MB corpus would expand into gigabytes of one-hot.
+/// eli5: `seq_len` is the context the model reads; `text_segments` is how many
+/// rows we show it. Segments are *drawn* across the corpus rather than one per
+/// position, or a 1 MB corpus would expand into gigabytes of one-hot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WindowSpec {
-    /// Tokens per window `T`.
+pub struct TextSegmentSpec {
+    /// Tokens per text segment `T`.
     pub seq_len: usize,
     /// Rows to cut `n`.
-    pub windows: usize,
+    pub text_segments: usize,
 }
 
-impl WindowSpec {
-    /// Gap between consecutive window starts — at least one token, so no two
-    /// rows are the same window.
+impl TextSegmentSpec {
+    /// Gap between consecutive segment starts — at least one token, so no two
+    /// rows are the same segment.
     ///
-    /// eli5: spread `windows` across the corpus. A short corpus gets stride 1
-    /// (overlapping windows), a long one skips ahead.
+    /// eli5: spread `text_segments` across the corpus. A short corpus gets
+    /// stride 1 (overlapping segments), a long one skips ahead.
     pub fn stride(&self, token_count: usize) -> usize {
-        (token_count / self.windows.max(1)).max(1)
+        (token_count / self.text_segments.max(1)).max(1)
     }
 }
 
 /// Which shape a cached INPUT takes.
 ///
-/// eli5: the same windows can be handed to the net two ways — as one-hot rows for
+/// eli5: the same text segments can be handed to the net two ways — as one-hot rows for
 /// a `Linear` Input node, or as plain token ids for an embedding table. Only the
 /// input changes; targets are ids either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -182,37 +182,41 @@ impl InputForm {
     }
 }
 
-/// Cut a token stream into one-hot `[n, T, V]` windows, targets shifted one
-/// token ahead.
+/// Cut a token stream into one-hot `[n, T, V]` text segments, targets shifted
+/// one token ahead.
 ///
 /// eli5: each row is "these T characters" and the answer is "these same T
 /// characters, each replaced by the one that follows it". The last token of the
-/// corpus has no follower, so the final window stops one short.
-pub fn windows(tokens: &[usize], vocab_size: usize, spec: WindowSpec) -> Result<Dataset> {
-    windows_with(tokens, vocab_size, spec, InputForm::OneHot)
-}
-
-/// [`windows`], with the input shape chosen by the caller.
-pub fn windows_with(
+/// corpus has no follower, so the final segment stops one short.
+pub fn text_segments(
     tokens: &[usize],
     vocab_size: usize,
-    spec: WindowSpec,
+    spec: TextSegmentSpec,
+) -> Result<Dataset> {
+    text_segments_with(tokens, vocab_size, spec, InputForm::OneHot)
+}
+
+/// [`text_segments`], with the input shape chosen by the caller.
+pub fn text_segments_with(
+    tokens: &[usize],
+    vocab_size: usize,
+    spec: TextSegmentSpec,
     form: InputForm,
 ) -> Result<Dataset> {
     if spec.seq_len == 0 {
-        return Err(DataError::Csv("window seq_len must be at least 1".into()).into());
+        return Err(DataError::Csv("text-segment seq_len must be at least 1".into()).into());
     }
-    if spec.windows == 0 {
-        return Err(DataError::Csv("window count must be at least 1".into()).into());
+    if spec.text_segments == 0 {
+        return Err(DataError::Csv("text-segment count must be at least 1".into()).into());
     }
     if vocab_size == UNK_ID {
         return Err(DataError::Csv("vocabulary is empty (no ids to predict)".into()).into());
     }
-    // eli5: every window needs its own T tokens PLUS the one token the last
+    // eli5: every segment needs its own T tokens PLUS the one token the last
     // position predicts, so the corpus must be at least T + 1 long.
     if tokens.len() < spec.seq_len + 1 {
         return Err(DataError::Csv(format!(
-            "corpus has {} tokens, a T={} window needs at least {}",
+            "corpus has {} tokens, a T={} text segment needs at least {}",
             tokens.len(),
             spec.seq_len,
             spec.seq_len + 1
@@ -223,8 +227,8 @@ pub fn windows_with(
     let stride = spec.stride(tokens.len());
     let last_start = tokens.len() - spec.seq_len - 1;
     // eli5: never claim more rows than the stride can actually reach; a corpus
-    // shorter than `windows × stride` yields fewer rows instead of repeats.
-    let n = spec.windows.min(last_start / stride + 1);
+    // shorter than `text_segments × stride` yields fewer rows instead of repeats.
+    let n = spec.text_segments.min(last_start / stride + 1);
 
     let mut inputs = Vec::with_capacity(n * spec.seq_len);
     let mut targets = Vec::with_capacity(n * spec.seq_len);
@@ -277,11 +281,13 @@ pub struct SeqCache {
 struct CacheMeta {
     /// Hash of the exact corpus text — edit one character and the key moves.
     corpus_hash: String,
-    /// Tokens per window.
+    /// Tokens per text segment.
     seq_len: usize,
     /// Rows requested (the file may hold fewer if the corpus is short).
-    windows: usize,
-    /// Gap between window starts.
+    /// `windows` is the pre-rename key, accepted so old caches are reused.
+    #[serde(alias = "windows")]
+    text_segments: usize,
+    /// Gap between text-segment starts.
     stride: usize,
     /// Ids the tensors one-hot over (placeholder included).
     vocab_size: usize,
@@ -308,12 +314,17 @@ const TARGET_FORMAT: &str = "ids";
 ///
 /// eli5: same corpus and same knobs land in the same folder; change any one of
 /// them and the folder name changes, so stale data can never be read by mistake.
-pub fn cache_key(corpus: &str, spec: WindowSpec, stride: usize) -> String {
+pub fn cache_key(corpus: &str, spec: TextSegmentSpec, stride: usize) -> String {
     cache_key_for(corpus, spec, stride, InputForm::OneHot)
 }
 
 /// [`cache_key`], with the input shape as part of the identity.
-pub fn cache_key_for(corpus: &str, spec: WindowSpec, stride: usize, form: InputForm) -> String {
+pub fn cache_key_for(
+    corpus: &str,
+    spec: TextSegmentSpec,
+    stride: usize,
+    form: InputForm,
+) -> String {
     let mut bytes = Vec::with_capacity(corpus.len() + 32);
     bytes.extend_from_slice(corpus.as_bytes());
     // eli5: the target format is part of the key, so switching one-hot → ids
@@ -321,7 +332,7 @@ pub fn cache_key_for(corpus: &str, spec: WindowSpec, stride: usize, form: InputF
     // corpus cut into one-hot rows and into ids must never share a folder.
     bytes.extend_from_slice(TARGET_FORMAT.as_bytes());
     bytes.extend_from_slice(form.tag().as_bytes());
-    for v in [spec.seq_len, spec.windows, stride] {
+    for v in [spec.seq_len, spec.text_segments, stride] {
         bytes.extend_from_slice(&(v as u64).to_le_bytes());
     }
     format!("{:016x}", xxhash_rust::xxh3::xxh3_64(&bytes))
@@ -333,7 +344,7 @@ pub fn cache_key_for(corpus: &str, spec: WindowSpec, stride: usize, form: InputF
 /// eli5: read the text, derive the key, look in `root/<key>/`. If the folder has
 /// a `meta.json` that matches what we are asking for, load it; otherwise build
 /// it and leave it for next time.
-pub fn build_or_load(corpus: &Path, root: &Path, spec: WindowSpec) -> Result<SeqCache> {
+pub fn build_or_load(corpus: &Path, root: &Path, spec: TextSegmentSpec) -> Result<SeqCache> {
     build_or_load_with(corpus, root, spec, InputForm::OneHot)
 }
 
@@ -341,7 +352,7 @@ pub fn build_or_load(corpus: &Path, root: &Path, spec: WindowSpec) -> Result<Seq
 pub fn build_or_load_with(
     corpus: &Path,
     root: &Path,
-    spec: WindowSpec,
+    spec: TextSegmentSpec,
     form: InputForm,
 ) -> Result<SeqCache> {
     let text = fs::read_to_string(corpus).map_err(|source| DataError::Io {
@@ -357,7 +368,7 @@ pub fn build_or_load_with(
     let wanted = CacheMeta {
         corpus_hash: key.clone(),
         seq_len: spec.seq_len,
-        windows: spec.windows,
+        text_segments: spec.text_segments,
         stride,
         vocab_size: vocab.len(),
         // eli5: `0` = "not built yet", filled in after the cut so the check can
@@ -368,11 +379,11 @@ pub fn build_or_load_with(
     };
 
     if let Some(meta) = read_meta(&dir) {
-        // eli5: saturating, because a corpus shorter than one window must reach
+        // eli5: saturating, because a corpus shorter than one text segment must reach
         // the build path and its loud error — not panic on subtraction here.
         let rows = tokens.len().saturating_sub(spec.seq_len).div_ceil(stride);
         let expected = CacheMeta {
-            rows: spec.windows.min(rows),
+            rows: spec.text_segments.min(rows),
             ..wanted.clone()
         };
         if meta == expected {
@@ -387,14 +398,14 @@ pub fn build_or_load_with(
         }
     }
 
-    let dataset = windows_with(&tokens, vocab.len(), spec, form)?;
+    let dataset = text_segments_with(&tokens, vocab.len(), spec, form)?;
     fs::create_dir_all(&dir).map_err(|source| DataError::Io {
         path: dir.display().to_string(),
         source,
     })?;
     save_dataset(&dir, &dataset)?;
     // eli5: the token stream is stored too, so `vocab.json` + `tokens.bin` can
-    // rebuild the windows by hand and explain any row without re-reading the
+    // rebuild the text segments by hand and explain any row without re-reading the
     // corpus.
     let token_ids: Vec<i64> = tokens.iter().map(|&t| t as i64).collect();
     let tokens_tensor = Tensor::from_i64(&token_ids, &[token_ids.len() as i64], Device::CPU)?;
@@ -431,14 +442,49 @@ pub fn build_or_load_with(
 
 // ── generation ────────────────────────────────────────────────────────────
 
+/// How a generation card picks its next character.
+///
+/// eli5: greedy asks the net for its single best guess; sampling asks it to DRAW from
+/// the distribution it was trained on. A card wants both readings: greedy shows the
+/// mode (and a net that has learned nothing loops on it), sampling shows the shape
+/// around it — which is what the cross-entropy actually scored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sampling {
+    /// `0` = greedy argmax. Above zero, draws from `softmax(logits / temperature)`.
+    pub temperature: f32,
+    /// Seed of the draw, so a sampled card replays bit-for-bit.
+    pub seed: u64,
+}
+
+impl Sampling {
+    /// The historical behaviour: argmax at every step.
+    pub const GREEDY: Sampling = Sampling {
+        temperature: 0.0,
+        seed: 0,
+    };
+
+    /// A temperature-sampled draw with its own seed.
+    pub fn new(temperature: f32, seed: u64) -> Self {
+        Self {
+            temperature: temperature.max(0.0),
+            seed,
+        }
+    }
+
+    /// `true` when the draw is stochastic (temperature above zero).
+    pub fn is_sampling(&self) -> bool {
+        self.temperature > 0.0
+    }
+}
+
 /// Greedy generation: play a trained net forward, one character at a time.
 ///
 /// eli5: training asked "given these T characters, what comes next?". This asks the
 /// same question of the TRAINED net, takes its best answer, appends it, and slides
 /// the window — so the result is the net's own continuation of the prompt.
 ///
-/// Greedy (argmax) on purpose: a card shows what the model is most sure of, not a
-/// sample of its noise. Temperature and top-k belong in a sampling API, not here.
+/// Greedy (argmax) is the default; [`generate_text_with`] takes a [`Sampling`] when a
+/// card should draw from the net's softmax instead of collapsing it to one character.
 ///
 /// The window is always exactly `seq_len` wide, because the net was built for one `T`
 /// and refuses any other: a shorter prompt is padded on the LEFT with [`UNK_ID`], and
@@ -451,10 +497,30 @@ pub fn generate_text(
     seq_len: usize,
     device: Device,
 ) -> Result<String> {
+    generate_text_with(net, vocab, prompt, steps, seq_len, device, Sampling::GREEDY)
+}
+
+/// [`generate_text`] with a decoding rule: `Sampling::GREEDY` is the argmax loop, a
+/// positive temperature draws each next id from the net's own softmax.
+///
+/// eli5: the training loss is `-log p(the character that came next)`, so the net learned
+/// a DISTRIBUTION, not a single answer. Argmax shows only its peak; sampling shows what
+/// the loss actually built, and stops an underfit net from repeating one character.
+pub fn generate_text_with(
+    net: &crate::graph::network::Network,
+    vocab: &Vocab,
+    prompt: &str,
+    steps: usize,
+    seq_len: usize,
+    device: Device,
+    sampling: Sampling,
+) -> Result<String> {
     use flodl::nn::Module;
     let classes = vocab.len();
     let mut ids = vocab.encode(prompt);
     let mut out = String::new();
+    // Seeded once per card, so the same run seed prints the same text.
+    let mut rng = fastrand::Rng::with_seed(sampling.seed);
     for _ in 0..steps {
         // Window = the last `seq_len` ids, left-padded with the placeholder.
         let window: Vec<usize> = if ids.len() >= seq_len {
@@ -483,16 +549,51 @@ pub fn generate_text(
         let logits = y.data().to_f32_vec()?;
         // The LAST time step is the prediction for the character AFTER the window.
         let last = &logits[(seq_len - 1) * classes..seq_len * classes];
-        let pick = last
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-            .map(|(i, _)| i)
-            .unwrap_or(UNK_ID);
+        let pick = if sampling.is_sampling() {
+            draw_from_softmax(last, sampling.temperature, &mut rng)
+        } else {
+            argmax_id(last)
+        };
         ids.push(pick);
         out.push_str(&vocab.decode(&[pick]));
     }
     Ok(out)
+}
+
+/// The highest-scoring id of a logits row; the first maximum wins, so ties are stable.
+fn argmax_id(row: &[f32]) -> usize {
+    row.iter()
+        .enumerate()
+        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(i, _)| i)
+        .unwrap_or(UNK_ID)
+}
+
+/// Draw one id from `softmax(row / temperature)`.
+///
+/// eli5: exponentiate the row (shifted by its max so nothing overflows), turn the
+/// totals into probabilities, then pick one with a uniform draw — the standard
+/// temperature sampler. A row that is all `-inf`, NaN or zero-mass is not sampler-able,
+/// so it falls back to argmax instead of panicking.
+fn draw_from_softmax(row: &[f32], temperature: f32, rng: &mut fastrand::Rng) -> usize {
+    let inv = 1.0 / temperature;
+    let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    if !max.is_finite() {
+        return argmax_id(row);
+    }
+    let weights: Vec<f32> = row.iter().map(|v| ((v - max) * inv).exp()).collect();
+    let total: f32 = weights.iter().sum();
+    if !(total.is_finite() && total > 0.0) {
+        return argmax_id(row);
+    }
+    let mut r = rng.f32() * total;
+    for (i, w) in weights.iter().enumerate() {
+        r -= *w;
+        if r <= 0.0 {
+            return i;
+        }
+    }
+    weights.len() - 1
 }
 
 /// Read `meta.json`, or `None` when the directory has none (first run, or a
@@ -559,20 +660,20 @@ mod tests {
         assert_eq!(reloaded.encode("hello"), vocab.encode("hello"));
     }
 
-    /// Each row is a window, each target is that window shifted by one, and a
+    /// Each row is a text segment, each target is that segment shifted by one, and a
     /// mismatched shape is impossible because both come from the same slice.
     #[test]
-    fn windows_shift_the_target_one_token() {
-        // eli5: corpus "abcdef", T=3. The stride is 3, so only one window fits
+    fn text_segments_shift_the_target_one_token() {
+        // eli5: corpus "abcdef", T=3. The stride is 3, so only one segment fits
         // (a second would run past the end), and it reads abc with answer bcd.
         let vocab = Vocab::from_text("abcdef");
         let tokens = vocab.encode("abcdef");
-        let ds = windows(
+        let ds = text_segments(
             &tokens,
             vocab.len(),
-            WindowSpec {
+            TextSegmentSpec {
                 seq_len: 3,
-                windows: 2,
+                text_segments: 2,
             },
         )
         .unwrap();
@@ -607,17 +708,17 @@ mod tests {
         assert_eq!(vocab.decode(&targets), "bcd");
     }
 
-    /// The ids form is the SAME windows with no one-hot at all: `[n, T]` Int64, so
+    /// The ids form is the SAME segments with no one-hot at all: `[n, T]` Int64, so
     /// an embedding table reads it directly.
     #[test]
-    fn id_windows_are_flat_ids_not_one_hot() {
+    fn id_text_segments_are_flat_ids_not_one_hot() {
         let tokens = vec![1, 2, 3, 4, 5, 6, 7];
-        let ds = windows_with(
+        let ds = text_segments_with(
             &tokens,
             8,
-            WindowSpec {
+            TextSegmentSpec {
                 seq_len: 3,
-                windows: 2,
+                text_segments: 2,
             },
             InputForm::Ids,
         )
@@ -626,7 +727,7 @@ mod tests {
         assert_eq!(
             ds.inputs.shape(),
             &[2, 3],
-            "[windows, time] — no vocab axis"
+            "[segments, time] — no vocab axis"
         );
         assert_eq!(ds.inputs.to_i64_vec().unwrap(), vec![1, 2, 3, 4, 5, 6]);
         assert_eq!(ds.targets.shape(), &[2, 3]);
@@ -640,9 +741,9 @@ mod tests {
         let corpus = root.join("corpus.txt");
         fs::create_dir_all(&root).unwrap();
         fs::write(&corpus, "abcabcabcabcabcabcabc").unwrap();
-        let spec = WindowSpec {
+        let spec = TextSegmentSpec {
             seq_len: 3,
-            windows: 4,
+            text_segments: 4,
         };
         let ids = build_or_load_with(&corpus, &root, spec, InputForm::Ids).unwrap();
         assert!(ids.rebuilt);
@@ -659,17 +760,17 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// A corpus that cannot fill a window is a loud error, not an empty dataset.
+    /// A corpus that cannot fill a text segment is a loud error, not an empty dataset.
     #[test]
     fn too_short_a_corpus_is_an_error() {
         let vocab = Vocab::from_text("ab");
         let tokens = vocab.encode("ab");
-        let err = windows(
+        let err = text_segments(
             &tokens,
             vocab.len(),
-            WindowSpec {
+            TextSegmentSpec {
                 seq_len: 2,
-                windows: 1,
+                text_segments: 1,
             },
         );
         assert!(err.is_err(), "T=2 on 2 tokens has no follower to predict");
@@ -683,9 +784,9 @@ mod tests {
         let corpus = root.join("corpus.txt");
         fs::create_dir_all(&root).unwrap();
         fs::write(&corpus, "the quick brown fox jumps over the lazy dog").unwrap();
-        let spec = WindowSpec {
+        let spec = TextSegmentSpec {
             seq_len: 4,
-            windows: 6,
+            text_segments: 6,
         };
 
         let first = build_or_load(&corpus, &root.join("attn"), spec).unwrap();
@@ -703,9 +804,9 @@ mod tests {
         let other = build_or_load(
             &corpus,
             &root.join("attn"),
-            WindowSpec {
+            TextSegmentSpec {
                 seq_len: 8,
-                windows: 6,
+                text_segments: 6,
             },
         )
         .unwrap();
@@ -723,9 +824,9 @@ mod tests {
         let corpus = root.join("corpus.txt");
         fs::create_dir_all(&root).unwrap();
         fs::write(&corpus, "abcabcabcabcabcabcabc").unwrap();
-        let spec = WindowSpec {
+        let spec = TextSegmentSpec {
             seq_len: 3,
-            windows: 4,
+            text_segments: 4,
         };
         let first = build_or_load(&corpus, &root.join("attn"), spec).unwrap();
         assert!(first.rebuilt);
@@ -735,7 +836,7 @@ mod tests {
             serde_json::to_string(&CacheMeta {
                 corpus_hash: "forged".into(),
                 seq_len: spec.seq_len,
-                windows: spec.windows,
+                text_segments: spec.text_segments,
                 stride: 1,
                 vocab_size: first.vocab.len(),
                 rows: first.dataset.len(),
@@ -765,6 +866,7 @@ mod tests {
         let mut g = Topology::new(
             1,
             Some(TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(vocab.len()),
                 output_dim: Some(vocab.len()),
                 dropout_prob: 0.0,
@@ -800,6 +902,36 @@ mod tests {
                 .chars()
                 .count(),
             3
+        );
+
+        // A sampled card is seeded, so it replays; temperature 0 is the greedy path.
+        let draw = |seed| {
+            generate_text_with(
+                &net,
+                &vocab,
+                "abcabcabc",
+                6,
+                4,
+                Device::CPU,
+                Sampling::new(1.0, seed),
+            )
+            .unwrap()
+        };
+        assert_eq!(draw(7), draw(7), "a seeded draw replays bit-for-bit");
+        assert_eq!(draw(7).chars().count(), 6, "one character per step");
+        assert_eq!(
+            generate_text_with(
+                &net,
+                &vocab,
+                "abcabcabc",
+                6,
+                4,
+                Device::CPU,
+                Sampling::GREEDY
+            )
+            .unwrap(),
+            first,
+            "temperature 0 is exactly the argmax loop"
         );
     }
 }

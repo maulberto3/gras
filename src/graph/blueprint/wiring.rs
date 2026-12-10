@@ -282,8 +282,8 @@ impl Topology {
                 continue;
             }
             // 4. Nothing upstream can feed it (only the first hidden node is in that position):
-            //    leave the socket UNWIRED and let `trim_orphaned_ports` DELETE it, rather than
-            //    paying for it with another raw-input port and widening the first layer.
+            //    leave the socket UNWIRED — `rewire_orphaned_outputs` still gets its turn, and
+            //    `trim_orphaned_ports` wires a node that ends up with no source at all.
         }
     }
 
@@ -698,6 +698,52 @@ impl Topology {
             let connected_in = in_remap[i].iter().filter(|&&v| v != usize::MAX).count();
             if connected_in > 0 {
                 node.num_inputs = connected_in;
+            }
+        }
+        // LAST CHANCE for a node the output rescue could not feed: an input socket with no wire
+        // runs its node on a ZEROS block (`Network::combine_inputs`), so a node whose every
+        // socket is unwired trains as a constant bias — alive, paid, and carrying no signal.
+        // Spend one raw-input port rather than leave that branch in the net.
+        let output_id = self
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Output)
+            .map(|n| n.id);
+        if let Some(input_id) = self
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Input)
+            .map(|n| n.id)
+        {
+            let stranded: Vec<usize> = self
+                .nodes
+                .iter()
+                .filter(|n| Some(n.id) != output_id && n.kind != NodeKind::Input)
+                .filter(|n| n.num_inputs > 0)
+                .filter(|n| !self.connections.iter().any(|c| c.to.node == n.id))
+                .map(|n| n.id)
+                .collect();
+            for id in stranded {
+                let index = self.nodes[input_id].num_outputs;
+                self.nodes[input_id].num_outputs += 1;
+                if let Some(ports) = &mut self.nodes[input_id].port_activations {
+                    let fill = ports
+                        .last()
+                        .copied()
+                        .unwrap_or(crate::graph::node::Activation::Identity);
+                    ports.push(fill);
+                }
+                if let Some(masks) = &mut self.nodes[input_id].feature_masks {
+                    let width = masks.first().map_or(0, Vec::len);
+                    masks.push(vec![1u8; width]);
+                }
+                self.connections.push(Connection {
+                    from: Port {
+                        node: input_id,
+                        index,
+                    },
+                    to: Port { node: id, index: 0 },
+                });
             }
         }
         // The rebuild can ADD an Input port, and a port the rebuild added keeps every feature —

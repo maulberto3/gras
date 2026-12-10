@@ -52,19 +52,57 @@ pub fn cross_entropy_onehot_loss(pred: &Variable, y: &Variable) -> Result<Variab
     Ok(Variable::new(masked.sum()?.mul(&neg)?.div(&n)?, false))
 }
 
-/// Next-token negative log-likelihood for a `[batch, time, vocab]` prediction
-/// and **integer** targets `[batch, time]` (for backward).
+/// Per-token weights for a STRATIFIED (inverse-frequency) next-token loss.
 ///
-/// eli5: for each position, `log(sum(exp(all scores)))` minus `the score of the
-/// character that actually came next` is exactly `−log p(correct)`. That is the
-/// same number the softmax cross-entropy gives, but it never builds a
-/// probability table and never needs a one-hot target — so the only big tensor
-/// left is the prediction itself.
+/// eli5: a rare character is easy to ignore when 16% of the corpus is a space.
+/// Weighting token `t` by `(mean / count_t)^alpha` makes every character pay
+/// roughly the same total attention, so the model cannot win by always picking
+/// the frequent ones. `alpha = 0` is plain NLL; `alpha = 0.5` is the usual
+/// gentle correction; `alpha = 1` is full inverse frequency.
 ///
-/// The tabular [`cross_entropy_onehot_loss`] cannot be reused here: it softmaxes
-/// dim 1, which on this rank is **time**, so it would quietly optimise the wrong
-/// axis and still return a plausible-looking number.
-pub fn next_token_nll_loss(pred: &Variable, y: &Variable) -> Result<Variable> {
+/// The returned weights are mean-ONE over the tokens that actually appear, so
+/// the loss keeps the NLL's scale, and are capped at `cap` so a character seen
+/// once cannot dominate a step. An unseen id gets weight 0.
+pub fn inverse_frequency_weights(counts: &[u64], alpha: f32, cap: f32) -> Vec<f32> {
+    let mut weights = vec![0.0f32; counts.len()];
+    let present: Vec<usize> = (0..counts.len()).filter(|&i| counts[i] > 0).collect();
+    if present.is_empty() || !alpha.is_finite() || alpha <= 0.0 {
+        for &i in &present {
+            weights[i] = 1.0;
+        }
+        return weights;
+    }
+    let total: u64 = present.iter().map(|&i| counts[i]).sum();
+    let mean = total as f32 / present.len() as f32;
+    let cap = if cap.is_finite() && cap > 0.0 {
+        cap
+    } else {
+        f32::INFINITY
+    };
+    let mut raw: Vec<(usize, f32)> = present
+        .iter()
+        .map(|&i| {
+            let ratio = mean / counts[i] as f32;
+            (i, ratio.powf(alpha).min(cap))
+        })
+        .collect();
+    // Renormalise to mean 1 over the present tokens: the weighted mean NLL then
+    // stays on the same scale as the plain one, so two runs are comparable.
+    let raw_mean = raw.iter().map(|&(_, w)| w).sum::<f32>() / raw.len() as f32;
+    if raw_mean > 0.0 {
+        for (_, w) in &mut raw {
+            *w /= raw_mean;
+        }
+    }
+    for (i, w) in raw {
+        weights[i] = w;
+    }
+    weights
+}
+
+/// Per-position next-token NLL as a `[batch, time]` variable — the shared torso
+/// of [`next_token_nll_loss`] and [`next_token_weighted_nll_loss`].
+fn next_token_nll_rows(pred: &Variable, y: &Variable) -> Result<Variable> {
     let shape = pred.data().shape();
     if shape.len() != 3 {
         return Err(flodl::tensor::TensorError::new(&format!(
@@ -80,8 +118,66 @@ pub fn next_token_nll_loss(pred: &Variable, y: &Variable) -> Result<Variable> {
             y_shape
         )));
     }
-    // eli5: an empty batch has no average to take — hand back a zero, not NaN.
+    let total = pred.logsumexp(-1, false)?; // [batch, time]
+    let index = y.data().reshape(&[shape[0], shape[1], 1])?;
+    let picked = pred.gather(-1, &index)?.reshape(&[shape[0], shape[1]])?;
+    total.sub(&picked)
+}
+
+/// [`next_token_nll_loss`] with a per-TOKEN weight table (`weights[id]`): the
+/// same rows, each multiplied by the weight of the character that actually came
+/// next, then divided by the total weight — a weighted average, not a weighted
+/// sum, so the number stays an NLL.
+///
+/// eli5: [`inverse_frequency_weights`] says how much each character should
+/// count; this is the loss that actually counts it that way.
+pub fn next_token_weighted_nll_loss(
+    pred: &Variable,
+    y: &Variable,
+    weights: &[f32],
+) -> Result<Variable> {
+    let shape = pred.data().shape();
+    let rows = next_token_nll_rows(pred, y)?;
     if shape[0] * shape[1] == 0 {
+        return Ok(Variable::new(
+            flodl::Tensor::from_f32(&[0.0], &[1], pred.data().device())?,
+            false,
+        ));
+    }
+    let ids = y.data().to_i64_vec()?;
+    let per_position: Vec<f32> = ids
+        .iter()
+        .map(|&id| weights.get(id as usize).copied().unwrap_or(0.0))
+        .collect();
+    let w = flodl::Tensor::from_f32(&per_position, &[shape[0], shape[1]], pred.data().device())?;
+    let weight_sum = w.sum()?.item()? as f32;
+    // eli5: every weight this batch touched was zero — no weighted average
+    // exists, so fall back to the plain mean rather than divide by zero.
+    if weight_sum <= 0.0 {
+        return rows.mean();
+    }
+    let denom = flodl::Tensor::from_f32(&[weight_sum], &[1], pred.data().device())?;
+    rows.mul(&Variable::new(w, false))?
+        .sum()?
+        .div(&Variable::new(denom, false))
+}
+
+/// Next-token negative log-likelihood for a `[batch, time, vocab]` prediction
+/// and **integer** targets `[batch, time]` (for backward).
+///
+/// eli5: for each position, `log(sum(exp(all scores)))` minus `the score of the
+/// character that actually came next` is exactly `−log p(correct)`. That is the
+/// same number the softmax cross-entropy gives, but it never builds a
+/// probability table and never needs a one-hot target — so the only big tensor
+/// left is the prediction itself.
+///
+/// The tabular [`cross_entropy_onehot_loss`] cannot be reused here: it softmaxes
+/// dim 1, which on this rank is **time**, so it would quietly optimise the wrong
+/// axis and still return a plausible-looking number.
+pub fn next_token_nll_loss(pred: &Variable, y: &Variable) -> Result<Variable> {
+    let shape = pred.data().shape();
+    // eli5: an empty batch has no average to take — hand back a zero, not NaN.
+    if shape.len() == 3 && shape[0] * shape[1] == 0 {
         return Ok(Variable::new(
             flodl::Tensor::from_f32(&[0.0], &[1], pred.data().device())?,
             false,
@@ -89,10 +185,7 @@ pub fn next_token_nll_loss(pred: &Variable, y: &Variable) -> Result<Variable> {
     }
     // eli5: logsumexp is the "total evidence" over the whole vocabulary, done in
     // a way that cannot overflow; the gather picks the one score that mattered.
-    let total = pred.logsumexp(-1, false)?; // [batch, time]
-    let index = y.data().reshape(&[shape[0], shape[1], 1])?; // gather wants the same rank
-    let picked = pred.gather(-1, &index)?.reshape(&[shape[0], shape[1]])?;
-    Ok(total.sub(&picked)?.mean()?)
+    next_token_nll_rows(pred, y)?.mean()
 }
 
 /// [`next_token_nll_loss`] as one `f32` — the ranking number the race reports.

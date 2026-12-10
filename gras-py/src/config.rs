@@ -96,12 +96,12 @@ pub struct PyRaceConfig {
     /// Candidates ONE mutation may spend clearing `mutation_novelty_min` before the most novel refusal is taken anyway, so a culled seat is never left empty.
     #[pyo3(get, set)]
     pub mutation_novelty_draws: usize,
-    /// Who a surviving crossover child evicts: `highest_ticket_chance` (default),
-    /// `lowest_fitness`, `lowest_fitness_most_updates`, or `random`.
+    /// Who a surviving crossover child evicts: `most_tickets` (default),
+    /// `least_fit`, `least_fit_most_updates`, or `random`.
     #[pyo3(get, set)]
     pub crossover_cull_policy: String,
-    /// Who a firing mutation roll evicts: `highest_ticket_chance` (default),
-    /// `lowest_fitness`, `lowest_fitness_most_updates`, or `random`.
+    /// Who a firing mutation roll evicts: `most_tickets` (default),
+    /// `least_fit`, `least_fit_most_updates`, or `random`.
     #[pyo3(get, set)]
     pub mutation_cull_policy: String,
     /// How a crossover attempt draws parents: `roulette` (the default) or
@@ -441,20 +441,20 @@ fn parse_range_pool(
 /// The four cull spellings the crate records in `engine.json`.
 fn parse_crossover_cull(name: &str) -> Option<CrossCullPolicy> {
     match name {
-        "lowest_fitness" => Some(CrossCullPolicy::LowestFitness),
+        "least_fit" => Some(CrossCullPolicy::LeastFit),
         "random" => Some(CrossCullPolicy::Random),
-        "highest_ticket_chance" => Some(CrossCullPolicy::HighestTicketChance),
-        "lowest_fitness_most_updates" => Some(CrossCullPolicy::LowestFitnessMostUpdates),
+        "most_tickets" => Some(CrossCullPolicy::MostTickets),
+        "least_fit_most_updates" => Some(CrossCullPolicy::LeastFitMostUpdates),
         _ => None,
     }
 }
 
 fn parse_mutation_cull(name: &str) -> Option<MutationCullPolicy> {
     match name {
-        "lowest_fitness" => Some(MutationCullPolicy::LowestFitness),
+        "least_fit" => Some(MutationCullPolicy::LeastFit),
         "random" => Some(MutationCullPolicy::Random),
-        "highest_ticket_chance" => Some(MutationCullPolicy::HighestTicketChance),
-        "lowest_fitness_most_updates" => Some(MutationCullPolicy::LowestFitnessMostUpdates),
+        "most_tickets" => Some(MutationCullPolicy::MostTickets),
+        "least_fit_most_updates" => Some(MutationCullPolicy::LeastFitMostUpdates),
         _ => None,
     }
 }
@@ -471,14 +471,14 @@ impl PyRaceConfig {
         let crossover_cull_policy =
             parse_crossover_cull(&self.crossover_cull_policy).ok_or_else(|| {
                 PyValueError::new_err(format!(
-                    "crossover_cull_policy {:?}: expected one of lowest_fitness, random, highest_ticket_chance, lowest_fitness_most_updates",
+                    "crossover_cull_policy {:?}: expected one of least_fit, random, most_tickets, least_fit_most_updates",
                     self.crossover_cull_policy
                 ))
             })?;
         let mutation_cull_policy =
             parse_mutation_cull(&self.mutation_cull_policy).ok_or_else(|| {
                 PyValueError::new_err(format!(
-                    "mutation_cull_policy {:?}: expected one of lowest_fitness, random, highest_ticket_chance, lowest_fitness_most_updates",
+                    "mutation_cull_policy {:?}: expected one of least_fit, random, most_tickets, least_fit_most_updates",
                     self.mutation_cull_policy
                 ))
             })?;

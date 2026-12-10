@@ -353,6 +353,7 @@ mod gene_drift_tests {
     /// child is in when the drift coins are cast.
     fn topo(seed: usize) -> Topology {
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(4),
             output_dim: Some(2),
             ..TopologyOptions::default()

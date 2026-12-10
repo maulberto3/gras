@@ -34,6 +34,7 @@ fn test_new_without_options() {
 #[test]
 fn test_new_with_options() {
     let opts = TopologyOptions {
+        attn_ffn: false,
         unique_source_per_target: true,
         topology_seed: 123,
         min_hidden_num_nodes: 3,
@@ -164,6 +165,7 @@ fn test_input_port_activations_are_genome() {
     let mut g = Topology::new(
         0,
         Some(TopologyOptions {
+            attn_ffn: false,
             input_reach: 1.0,
             min_input_reach: 1.0,
             max_input_reach: 1.0,
@@ -366,6 +368,7 @@ fn legacy_stacked_blueprint_loads_as_one_port_per_wire() {
     let mut graph = Topology::new(
         9,
         Some(TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(2),
             output_dim: Some(1),
             ..Default::default()
@@ -428,6 +431,34 @@ fn test_validate_rejects_double_used_output() {
         graph.validate(),
         Err(TopologyError::DoubleUsedOutput(_))
     ));
+}
+
+#[test]
+fn test_trim_wires_a_sourceless_node_back_to_the_input() {
+    // H2's only socket is unwired and no earlier hidden node can feed it. Left alone the node
+    // runs on a ZEROS block (`combine_inputs`) — alive, priced, carrying nothing — so trim must
+    // spend a fresh Input port instead.
+    let mut g = Topology::new(7, None);
+    g.nodes.push(Node::new_input(0, 1));
+    g.nodes.push(Node::new_hidden(1, 1, 1));
+    g.nodes.push(Node::new_hidden(2, 1, 1));
+    g.nodes.push(Node::new_output(3, 1, 1));
+    g.connections.push(Connection {
+        from: Port { node: 0, index: 0 },
+        to: Port { node: 1, index: 0 },
+    });
+    g.connections.push(Connection {
+        from: Port { node: 1, index: 0 },
+        to: Port { node: 3, index: 0 },
+    });
+    g.trim_orphaned_ports();
+    let fed = g
+        .connections
+        .iter()
+        .find(|c| c.to.node == 2)
+        .unwrap_or_else(|| panic!("n2 kept an unwired socket: {:?}", g.connections));
+    assert_eq!(fed.from.node, 0, "the rescue must come from the Input node");
+    assert!(g.nodes[0].num_outputs >= 2, "the Input fan-out must grow");
 }
 
 #[test]
@@ -969,6 +1000,7 @@ proptest! {
 /// 5 wires, one of them a repeat: Input feeds n2 on two of its ports.
 fn duplicate_pair_graph(seed: u64) -> Topology {
     let opts = TopologyOptions {
+        attn_ffn: false,
         input_dim: Some(4),
         output_dim: Some(2),
         topology_seed: seed as _,
@@ -1051,6 +1083,7 @@ fn dedup_source_targets_keeps_one_wire_per_pair_and_is_seeded() {
 fn finalize_never_wires_one_source_twice_into_the_same_target() {
     for seed in 0..40u64 {
         let opts = TopologyOptions {
+            attn_ffn: false,
             input_dim: Some(4),
             output_dim: Some(1),
             topology_seed: seed as _,

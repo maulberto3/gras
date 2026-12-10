@@ -107,6 +107,7 @@ mod tests {
             (ActionRule::Argmax, ACTING_TEMPERATURE),
             ActionRule::Argmax,
             DEFAULT_CHALLENGE_PROB,
+            TrainKnobs::default(),
         );
         let blob = t.describe().expect("Reinforce describes itself");
         assert_eq!(blob["trainer"], "reinforce");
@@ -128,6 +129,7 @@ mod tests {
             (ActionRule::Argmax, ACTING_TEMPERATURE),
             ActionRule::Argmax,
             DEFAULT_CHALLENGE_PROB,
+            TrainKnobs::default(),
         )
         .describe()
         .expect("Reinforce describes itself");

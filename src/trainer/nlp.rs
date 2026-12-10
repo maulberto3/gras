@@ -34,6 +34,19 @@ impl NlpTrainer {
         }
     }
 
+    /// Train against a DIFFERENT next-token objective (label and closure together).
+    ///
+    /// eli5: the ranking fitness can stay `next_token_accuracy` while the
+    /// gradients come from a re-weighted NLL — the two numbers were never the
+    /// same quantity. The label is what `engine.json` records, so a replay can
+    /// tell this run from a plain-NLL one.
+    pub fn with_loss(self, loss: crate::trainer::BoxedLossFn, label: impl Into<String>) -> Self {
+        let Self { mut inner } = self;
+        inner.loss_fn = loss;
+        inner.loss_label = Some(label.into());
+        Self { inner }
+    }
+
     /// The learning rate the optimizer is built with (Adam's historical 1e-3 by default).
     ///
     /// eli5: these three knobs REBUILD the trainer, so each one consumes `self` and
@@ -42,6 +55,14 @@ impl NlpTrainer {
         let Self { inner } = self;
         Self {
             inner: inner.with_learning_rate(lr),
+        }
+    }
+
+    /// Named LR schedule over each net's run (`constant`, `cosine`, `warmup`, …).
+    pub fn with_lr_schedule(self, schedule: crate::trainer::LrSchedule) -> Self {
+        let Self { inner } = self;
+        Self {
+            inner: inner.with_named_lr_schedule(schedule),
         }
     }
 
@@ -58,6 +79,28 @@ impl NlpTrainer {
         let Self { inner } = self;
         Self {
             inner: inner.with_grad_clip(clip),
+        }
+    }
+
+    /// Rows per TRAIN batch, drawn from the engine's shared stream.
+    ///
+    /// eli5: one row is one text segment, so this is how many segments one
+    /// update reads — the training-cost knob, not the scoring one.
+    pub fn with_batch_size(self, size: usize) -> Self {
+        let Self { inner } = self;
+        Self {
+            inner: inner.with_batch_size(size),
+        }
+    }
+
+    /// Rows per EVAL batch — the ranking signal.
+    ///
+    /// eli5: `next_token_accuracy` divides hits by `batch × time`, so raising
+    /// this refines every fitness reading (and makes ties between nets rarer).
+    pub fn with_eval_batch_size(self, size: usize) -> Self {
+        let Self { inner } = self;
+        Self {
+            inner: inner.with_eval_batch_size(size),
         }
     }
 }

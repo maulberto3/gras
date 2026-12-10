@@ -87,8 +87,8 @@ pub const DEFAULT_CSV_EXPORT: bool = true;
 /// Default: write the champions' topology markdown at stop.
 pub const DEFAULT_CHAMPION_SAVE_TOPOLOGY: bool = true;
 
-/// Default: inherit the newest compatible previous run's champions.
-pub const DEFAULT_CHAMPION_PREVIOUS_LOAD: bool = true;
+/// Default: do NOT inherit the newest compatible previous run's champions — inheritance is opt-in.
+pub const DEFAULT_CHAMPION_PREVIOUS_LOAD: bool = false;
 
 /// Default run mode: tabular.
 pub const DEFAULT_RUN_MODE: RunMode = RunMode::Tabular;
@@ -315,7 +315,7 @@ pub struct RunSettings {
     pub eval_share: f32,
     /// At stop, save each champion's topology markdown. Default true.
     pub champion_save_topology: bool,
-    /// AUTOMATIC inheritance: load the newest compatible PREVIOUS experiment's champions into first founder slots.
+    /// OPT-IN inheritance: load the newest compatible PREVIOUS experiment's champions into first founder slots. Default false.
     pub champion_previous_load: bool,
     /// Where `champion_previous_load` looks: a run dir or a dir of run dirs. `None` ⇒ `results/`.
     pub champion_previous_dir: Option<std::path::PathBuf>,
@@ -537,30 +537,12 @@ impl RaceConfig {
         cfg.population.recovery_retries = snap.recovery_retries;
         cfg.population.recovery_tolerance = snap.recovery_tolerance;
         cfg.population.recovery_same_seed = snap.recovery_same_seed;
-        // Match the recorded spelling, so a renamed display label still resumes.
-        let cull = snap.crossover_cull_policy.to_ascii_lowercase();
-        cfg.evolution.crossover_cull_policy = if cull.contains("lowest_fitness_most_updates") {
-            CrossCullPolicy::LowestFitnessMostUpdates
-        } else if cull.contains("highest_ticket_chance") {
-            CrossCullPolicy::HighestTicketChance
-        } else if cull.contains("random") {
-            CrossCullPolicy::Random
-        } else {
-            CrossCullPolicy::LowestFitness
-        };
-        let mcull = snap.mutation_cull_policy.to_ascii_lowercase();
-        cfg.evolution.mutation_cull_policy = if mcull.contains("lowest_fitness_most_updates") {
-            MutationCullPolicy::LowestFitnessMostUpdates
-        } else if mcull.contains("highest_ticket_chance") {
-            MutationCullPolicy::HighestTicketChance
-        } else if mcull.contains("random") {
-            MutationCullPolicy::Random
-        } else if mcull.contains("lowest_fitness") {
-            MutationCullPolicy::LowestFitness
-        } else {
-            // Anything else — including a pre-removal `inverse_fitness` — resumes at the deterministic arm.
-            MutationCullPolicy::LowestFitness
-        };
+        // Read the recorded spelling through the policy's OWN parser, so a renamed display label
+        // (and every legacy alias it still accepts) resumes at the same arm. Unknown text —
+        // including a pre-removal `inverse_fitness` — resumes at the `#[default]` arm.
+        cfg.evolution.crossover_cull_policy =
+            snap.crossover_cull_policy.parse().unwrap_or_default();
+        cfg.evolution.mutation_cull_policy = snap.mutation_cull_policy.parse().unwrap_or_default();
         let selection = snap.crossover_selection.to_ascii_lowercase();
         cfg.evolution.crossover_selection = if selection.contains("elite") {
             SelectionMethod::Elite
@@ -768,6 +750,7 @@ mod tests {
                 hidden_dim_pool: Some(17..=17),
                 body_pool: vec!["attn".to_string()],
                 options: crate::graph::topology::TopologyOptions {
+                    attn_ffn: false,
                     seq_len: Some(16),
                     ..Default::default()
                 },
@@ -791,6 +774,7 @@ mod tests {
                 hidden_dim_pool: Some(16..=16),
                 body_pool: vec!["attn".to_string()],
                 options: crate::graph::topology::TopologyOptions {
+                    attn_ffn: false,
                     seq_len: Some(16),
                     ..Default::default()
                 },

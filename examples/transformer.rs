@@ -1,9 +1,9 @@
-//! `transformer` — the language-model race. A corpus becomes cached token windows,
+//! `transformer` — the language-model race. A corpus becomes cached text segments,
 //! and the engine races nets that predict the next character.
 //!
 //! eli5: every other example starts from numbers someone else prepared. This one
 //! starts from TEXT: it learns the alphabet, cuts the text into fixed-length
-//! windows, caches them, and then runs the ordinary `TabularEngine` over that
+//! segments, caches them, and then runs the ordinary `TabularEngine` over that
 //! cache. Nothing about the engine is special-cased for language — the only
 //! differences are the data shape, the loss, and the width.
 //!
@@ -22,27 +22,35 @@ use std::path::PathBuf;
 use gras::prelude::*;
 use gras::utils::cfy;
 use gras::{
-    InputForm, NlpTrainer, WindowSpec, build_or_load_seq_cache_with, generate_text,
-    next_token_accuracy, next_token_nll,
+    InputForm, NlpTrainer, Sampling, TextSegmentSpec, build_or_load_seq_cache_with,
+    generate_text_with, next_token_accuracy, next_token_mean_prob, next_token_nll,
 };
 
 /// The crate's own README — real English prose, no download, no licence question.
 const DEFAULT_CORPUS: &str = "README.md";
 
-/// Where the cached windows live. Each `T`/window count gets its own hashed folder.
+/// Where the cached text segments live. Each `T`/segment count gets its own hashed folder.
 const DEFAULT_CACHE_DIR: &str = "data/attn";
 
-/// Characters of context per window. Also the time axis every attn table is built for.
+/// Characters of context per segment. Also the time axis every attn table is built for.
 const DEFAULT_SEQ_LEN: usize = 64;
 
-/// Rows cached. Windows are drawn across the corpus, not one per position.
-const DEFAULT_WINDOWS: usize = 1024;
+/// Rows cached. Segments are drawn across the corpus, not one per position.
+const DEFAULT_TEXT_SEGMENTS: usize = 1024;
 
 /// The run's name in `engine.json` (informational).
 const RUN_NAME: &str = "transformer";
 
 /// Embedding width the Input node is born with. `--emb 0` turns the table off.
 const DEFAULT_EMB_DIM: usize = 32;
+
+/// The `NlpTrainer`'s own defaults, mirrored here so `--help` states the numbers a run uses.
+/// eli5: lr comes from the crate's `DEFAULT_LR`; clip and both batch sizes are
+/// `TabularTrainer::default()`'s, which `NlpTrainer` inherits untouched.
+const DEFAULT_LEARNING_RATE: f32 = gras::utils::training::DEFAULT_LR;
+const DEFAULT_GRAD_CLIP: f32 = 1.0;
+const DEFAULT_BATCH_SIZE: usize = 16;
+const DEFAULT_EVAL_BATCH_SIZE: usize = 16;
 
 /// Hidden nodes per net — the same range MNIST runs, so both examples search alike.
 const DEFAULT_HIDDEN_MIN: usize = 2;
@@ -58,8 +66,9 @@ const DEFAULT_PROMPT: &str =
 /// Stop bar when the run ranks on token accuracy. A bar nothing reaches never fires;
 /// the patience window still ends a plateau.
 const DEFAULT_STOP_ACCURACY: f32 = 0.5;
-/// Clocks the best score may sit still before the race stops.
-const DEFAULT_STOP_PATIENCE: usize = 40;
+/// Clocks the best score may sit still before the race stops. `0` = off: a stall in the
+/// ranking score is not evidence the loss stopped falling, so the race runs to `--max-steps`.
+const DEFAULT_STOP_PATIENCE: usize = 0;
 
 /// Every knob the run has; each flag carries the value this example runs with.
 #[derive(clap::Parser, Debug)]
@@ -98,13 +107,18 @@ struct Cli {
     #[arg(long, value_name = "PATH", default_value = DEFAULT_CORPUS, help_heading = "Data")]
     corpus: PathBuf,
 
-    /// Characters of context per training window (the model's maximum time axis).
+    /// Characters of context per training segment (the model's maximum time axis).
     #[arg(long, value_name = "T", default_value_t = DEFAULT_SEQ_LEN, help_heading = "Data")]
     seq_len: usize,
 
-    /// How many windows to cut. More windows = more signal and a bigger cache.
-    #[arg(long, value_name = "N", default_value_t = DEFAULT_WINDOWS, help_heading = "Data")]
-    windows: usize,
+    /// How many text segments to cut. More segments = more signal and a bigger cache.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = DEFAULT_TEXT_SEGMENTS,
+        help_heading = "Data"
+    )]
+    text_segments: usize,
 
     /// Root of the sequence cache (a hashed subfolder is created per knob set).
     #[arg(long, value_name = "DIR", default_value = DEFAULT_CACHE_DIR, help_heading = "Data")]
@@ -147,6 +161,56 @@ struct Cli {
         help_heading = "Model (NLP)"
     )]
     heads_pool: Vec<usize>,
+
+    /// Give every attention node a residual SwiGLU: `x + attn(x)` then
+    /// `x + ffn(x + attn(x))`, inner width ~8/3·d — MiniMind's block shape.
+    /// eli5: attention alone has no per-token MLP and no identity path through a
+    /// node. On by default for this example; `--attn-ffn false` is the old body.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = true,
+        help_heading = "Model (NLP)"
+    )]
+    attn_ffn: bool,
+
+    /// Adam step size the trainer is built with.
+    #[arg(
+        long,
+        value_name = "F32",
+        default_value_t = DEFAULT_LEARNING_RATE,
+        help_heading = "Model (NLP)"
+    )]
+    lr: f32,
+
+    /// Gradient-norm clip before the optimizer step; 0 disables it.
+    #[arg(
+        long,
+        value_name = "F32",
+        default_value_t = DEFAULT_GRAD_CLIP,
+        help_heading = "Model (NLP)"
+    )]
+    grad_clip: f32,
+
+    /// Text segments per TRAIN batch.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = DEFAULT_BATCH_SIZE,
+        help_heading = "Model (NLP)"
+    )]
+    batch_size: usize,
+
+    /// Text segments per EVAL batch — the ranking signal; raising it refines fitness (more positions per reading).
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = DEFAULT_EVAL_BATCH_SIZE,
+        help_heading = "Model (NLP)"
+    )]
+    eval_batch_size: usize,
 
     /// Hidden nodes per net: the lower sampling bound.
     #[arg(
@@ -255,17 +319,43 @@ struct Cli {
     )]
     mutation_novelty_draws: usize,
 
-    /// What the race RANKS on: `accuracy` (next-token top-1, maximized — the default)
-    /// or `loss` (`next_token_nll`, minimized). The other number is still reported in
-    /// the final table's `loss (L)` column.
+    /// What the race RANKS on: `accuracy` (next-token top-1, maximized — the default),
+    /// `soft` (mean probability of the gold token, maximized — same 0–1 scale, but
+    /// continuous, so nets that agree on the hit count no longer tie) or `loss`
+    /// (`next_token_nll`, minimized). The other numbers are still reported in the
+    /// final table's `loss (L)` column.
     #[arg(
         long,
         value_name = "KIND",
-        value_parser = ["accuracy", "loss"],
+        value_parser = ["accuracy", "soft", "loss"],
         default_value = "accuracy",
         help_heading = "Train"
     )]
     fitness: String,
+
+    /// Exponent of the inverse-frequency (STRATIFIED) token weight on the TRAINING
+    /// loss: `0` = plain `next_token_nll` (the default), `0.5` = gentle correction,
+    /// `1` = full inverse frequency (mean-normalised, capped at 10×). Ranking is
+    /// unchanged — only the gradient a rare character pays changes.
+    #[arg(
+        long,
+        value_name = "ALPHA",
+        default_value_t = 0.0,
+        help_heading = "Train"
+    )]
+    loss_balance: f32,
+
+    /// Named LR schedule over the run: `constant` (default), `step_decay`,
+    /// `exponential`, `multistep`, `cosine`, `onecycle`, `cyclic`, `warmup`.
+    /// Bare names take the crate defaults; the parameterised form is accepted too
+    /// (`cosine(0.1)`, `step_decay(10,0.5)`, `warmup(50)`).
+    #[arg(
+        long,
+        value_name = "NAME",
+        default_value = "constant",
+        help_heading = "Train"
+    )]
+    lr_schedule: String,
 
     /// Trainer flags (optimizer choice).
     #[command(flatten)]
@@ -275,7 +365,7 @@ struct Cli {
     #[command(flatten)]
     engine: common::EngineArgs,
 
-    /// Characters the champion writes after the race (greedy, one at a time).
+    /// Characters the champion writes after the race (one at a time).
     /// eli5: `0` turns the card off; anything else is appended to `--prompt` and
     /// printed once the race's final table is done.
     #[arg(
@@ -295,12 +385,85 @@ struct Cli {
         help_heading = "Inference"
     )]
     prompt: String,
+
+    /// Decoding temperature for the generation card: `0` = greedy argmax (the
+    /// default, and the microsecond-cheap reading), `1` = draw from the net's own
+    /// softmax, lower = sharper. Sampling shows what the loss actually trained; an
+    /// argmax loop on one character is the mode of an underfit distribution.
+    #[arg(
+        long,
+        value_name = "T",
+        default_value_t = 0.0,
+        help_heading = "Inference"
+    )]
+    sample: f32,
+
+    /// Seed of the sampled draw, so a sampled card replays bit-for-bit.
+    #[arg(
+        long,
+        value_name = "U64",
+        default_value_t = 0x5EED,
+        help_heading = "Inference"
+    )]
+    sample_seed: u64,
 }
 
 impl std::ops::Deref for Cli {
     type Target = common::EngineArgs;
     fn deref(&self) -> &common::EngineArgs {
         &self.engine
+    }
+}
+
+/// Print the champion's continuation. `moment` names WHEN the reading was taken
+/// (`at stop`, `at checkpoint 50`) so two cards in one run are not confused, and
+/// `sampling` says HOW the character was picked (greedy or a softmax draw).
+fn print_generation(
+    moment: &str,
+    net: &Network,
+    vocab: &gras::Vocab,
+    prompt: &str,
+    chars: usize,
+    seq_len: usize,
+    device: Device,
+    corpus: &str,
+    sampling: Sampling,
+) {
+    match generate_text_with(net, vocab, prompt, chars, seq_len, device, sampling) {
+        Ok(text) => {
+            // The generated card is only useful if there is something to compare it
+            // to, so the same number of characters that follow the prompt in the
+            // corpus sit beside the model's continuation.
+            let expected = corpus_continuation(corpus, prompt, chars);
+            let body = cfy::kv(&[
+                ("prompt".to_string(), prompt.to_string()),
+                ("chars".to_string(), chars.to_string()),
+                ("continuation".to_string(), text.replace('\n', " ↵ ")),
+                ("next in corpus".to_string(), expected),
+            ]);
+            println!(
+                "{}",
+                cfy::card(
+                    &format!("Generation {moment} ({})", decode_label(sampling)),
+                    &body,
+                    Some(if sampling.is_sampling() {
+                        "the champion's own text, drawn from its softmax one character at a time"
+                    } else {
+                        "the champion's own text, one argmax character at a time"
+                    }),
+                )
+            );
+        }
+        Err(e) => eprintln!("generation failed: {e}"),
+    }
+}
+
+/// The decoding rule as a card label: `greedy`, or `sampled T=0.80`.
+fn decode_label(sampling: Sampling) -> String {
+    if sampling.is_sampling() {
+        format!("sampled T={:.2}", sampling.temperature)
+    } else {
+        "greedy".to_string()
     }
 }
 
@@ -325,12 +488,12 @@ fn main() {
     let cli = <Cli as clap::Parser>::parse();
     let log_level = common::init_logging(&cli.log_level);
 
-    // STEP 1 — data: corpus → vocabulary → cached `[n, T, V]` (or `[n, T]` ids) windows.
+    // STEP 1 — data: corpus → vocabulary → cached `[n, T, V]` (or `[n, T]` ids) segments.
     // eli5: the cache is keyed by the corpus and the knobs, so a rerun is a disk
     // read; changing `T` gets a different folder instead of stale tensors.
-    let spec = WindowSpec {
+    let spec = TextSegmentSpec {
         seq_len: cli.seq_len,
-        windows: cli.windows,
+        text_segments: cli.text_segments,
     };
     // eli5: an embedding net reads ids, a Linear Input node reads one-hot rows, so
     // the cache's input shape follows the body — the two never share a folder.
@@ -346,7 +509,7 @@ fn main() {
     };
     let vocab_size = cache.vocab.len();
     println!(
-        "Corpus: {} → {} tokens, V={}, windows {:?}{}",
+        "Corpus: {} → {} tokens, V={}, segments {:?}{}",
         cli.corpus.display(),
         gras::load_tokens(&cache.dir).map(|t| t.len()).unwrap_or(0),
         vocab_size,
@@ -362,12 +525,48 @@ fn main() {
     // numbers are kept apart on purpose: `accuracy` is coarse and bounded, while the
     // NLL is the smooth signal the optimizer differentiates. `--fitness loss` ranks on
     // the NLL itself (the old behavior).
+    // `soft` is the same eval as `accuracy` with the coin flip replaced by the
+    // gold token's probability: 0–1 like accuracy, but no `1/(batch × time)`
+    // lattice — the tie-breaker accuracy cannot express.
     let fitness = match cli.fitness.as_str() {
         "loss" => Fitness::minimize("token_loss", next_token_nll),
+        "soft" => Fitness::maximize("token_soft_accuracy", next_token_mean_prob),
         _ => Fitness::maximize("token_accuracy", next_token_accuracy),
     };
     let direction = fitness.direction();
-    let trainer = NlpTrainer::new().with_optimizer(cli.train.kind());
+    let lr_schedule = gras::trainer::LrSchedule::parse(&cli.lr_schedule).unwrap_or_else(|| {
+        common::die(format!(
+            "--lr-schedule {:?}: expected one of {}",
+            cli.lr_schedule,
+            gras::trainer::LrSchedule::NAMES.join(", ")
+        ))
+    });
+    let trainer = NlpTrainer::new()
+        .with_learning_rate(cli.lr)
+        .with_grad_clip(cli.grad_clip)
+        .with_batch_size(cli.batch_size)
+        .with_eval_batch_size(cli.eval_batch_size)
+        .with_lr_schedule(lr_schedule)
+        .with_optimizer(cli.train.kind());
+    // STEP 2b — optional stratified loss: the corpus's character counts become
+    // per-token weights, so a character seen once is not drowned by the space.
+    // The WEIGHTS are built from the whole cached token stream (the same one the
+    // segments were cut from), not from a single batch.
+    let trainer = if cli.loss_balance > 0.0 {
+        let tokens = gras::load_tokens(&cache.dir).unwrap_or_default();
+        let mut counts = vec![0u64; vocab_size];
+        for &t in &tokens {
+            if let Some(c) = counts.get_mut(t) {
+                *c += 1;
+            }
+        }
+        let weights = gras::inverse_frequency_weights(&counts, cli.loss_balance, 10.0);
+        let loss: BoxedLossFn =
+            Box::new(move |pred, y| gras::next_token_weighted_nll_loss(pred, y, &weights));
+        trainer.with_loss(loss, format!("next_token_nll_balanced{}", cli.loss_balance))
+    } else {
+        trainer
+    };
 
     // STOP 2 of 3: the bar. `None` resolves to the fitness's own default, so a switch
     // from accuracy to loss does not leave an accuracy bar behind.
@@ -394,6 +593,9 @@ fn main() {
         // eli5: the fixed tables (rope rows, causal mask) are sized from `seq_len`; a
         // net built for one `T` refuses any other.
         .set_topology_seq_len(cli.seq_len)
+        // eli5: the body becomes a whole block (residual attention + gated MLP),
+        // so a 92-wide node spends 2.7× more parameters per node — an A/B switch.
+        .set_topology_attn_ffn(cli.attn_ffn)
         // eli5: with an embedding input, `input_dim` is the vocabulary and the output is
         // the vocabulary, so the whole-graph sweep is switched off at build; the
         // hidden-node loops this gene asks for still run.
@@ -442,6 +644,33 @@ fn main() {
         Err(e) => common::die(format!("engine construction failed: {e}")),
     };
 
+    // The SAME generation card at every checkpoint tick, not only at stop: a
+    // long race can only be judged by watching what the champion writes as it
+    // evolves. The vocab/prompt are cloned in, because the hook outlives them.
+    if cli.generate > 0 {
+        let vocab = cache.vocab.clone();
+        let prompt = cli.prompt.clone();
+        let corpus = std::fs::read_to_string(&cli.corpus).unwrap_or_default();
+        let chars = cli.generate;
+        let seq_len = cli.seq_len;
+        let sampling = Sampling::new(cli.sample, cli.sample_seed);
+        engine.set_checkpoint_hook(move |eng, clock| {
+            if let Some(net) = eng.champion_network() {
+                print_generation(
+                    &format!("at checkpoint {clock}"),
+                    net,
+                    &vocab,
+                    &prompt,
+                    chars,
+                    seq_len,
+                    eng.device(),
+                    &corpus,
+                    sampling,
+                );
+            }
+        });
+    }
+
     println!("Run Dir: {}", engine.run_dir().display());
     match engine.run() {
         Ok(reason) => println!("Race stopped: {reason:?}"),
@@ -458,38 +687,17 @@ fn main() {
             eprintln!("generation skipped: no champion was graded");
             return;
         };
-        match generate_text(
+        let corpus = std::fs::read_to_string(&cli.corpus).unwrap_or_default();
+        print_generation(
+            "at stop",
             net,
             &cache.vocab,
             &cli.prompt,
             cli.generate,
             cli.seq_len,
             engine.device(),
-        ) {
-            Ok(text) => {
-                // A table cell is one line, so a generated newline is printed as ` ↵ `
-                // rather than breaking the frame.
-                // eli5: the generated card is only useful if there is something to
-                // compare it to, so the same number of characters that follow the prompt
-                // in the corpus sit beside the model's continuation.
-                let corpus = std::fs::read_to_string(&cli.corpus).unwrap_or_default();
-                let expected = corpus_continuation(&corpus, &cli.prompt, cli.generate);
-                let body = cfy::kv(&[
-                    ("prompt".to_string(), cli.prompt.clone()),
-                    ("chars".to_string(), cli.generate.to_string()),
-                    ("continuation".to_string(), text.replace('\n', " ↵ ")),
-                    ("next in corpus".to_string(), expected),
-                ]);
-                println!(
-                    "{}",
-                    cfy::card(
-                        "Generation (greedy)",
-                        &body,
-                        Some("the champion's own text, one argmax character at a time"),
-                    )
-                );
-            }
-            Err(e) => eprintln!("generation failed: {e}"),
-        }
+            &corpus,
+            Sampling::new(cli.sample, cli.sample_seed),
+        );
     }
 }

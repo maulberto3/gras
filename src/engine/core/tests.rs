@@ -51,6 +51,7 @@ fn tiny_topology(seed: usize) -> Topology {
     let mut topo = Topology::new(
         seed,
         Some(TopologyOptions {
+            attn_ffn: false,
             unique_source_per_target: true,
             input_reach: 1.0,
             min_input_reach: 1.0,
@@ -254,8 +255,8 @@ fn every_cull_is_attributed_to_one_slot() {
     )
     .unwrap();
     let hashes = eng.state.live_hashes();
-    // One cull per reason the two channels actually pass: the `LowestFitness`, `Random` and
-    // `HighestTicketChance` crossover arms, then the mutation immigrant slot.
+    // One cull per reason the two channels actually pass: the `LeastFit`, `Random` and
+    // `MostTickets` crossover arms, then the mutation immigrant slot.
     eng.cull_net(&hashes[0], 3, "crossover-lowest-fitness")
         .unwrap();
     eng.cull_net(&hashes[1], 3, "crossover-random").unwrap();
@@ -864,6 +865,7 @@ impl crate::trainer::RlStep for SeededRlTrainer {
 /// value: `pop == 0` only for the harness that seeds its own topologies).
 fn rl_config(pop: usize) -> RaceConfig {
     let topo = crate::graph::topology::TopologyOptions {
+        attn_ffn: false,
         input_dim: Some(2),
         output_dim: Some(2),
         ..Default::default()
@@ -1188,6 +1190,7 @@ fn rl_spec_rejects_computed_fitness() {
         ..RaceConfig::defaults()
     };
     let topo = crate::graph::topology::TopologyOptions {
+        attn_ffn: false,
         input_dim: Some(1),
         output_dim: Some(1),
         ..Default::default()
@@ -1232,6 +1235,7 @@ fn a_bad_pool_name_is_refused_at_construction_not_widened() {
         topology: crate::engine::config::TopologyConfig {
             feature_split_pool: vec!["rondom".to_string()],
             options: crate::graph::topology::TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(1),
                 output_dim: Some(1),
                 ..Default::default()
@@ -1368,6 +1372,7 @@ fn flat_topology(seed: usize) -> Topology {
     let mut topo = Topology::new(
         seed,
         Some(TopologyOptions {
+            attn_ffn: false,
             unique_source_per_target: true,
             input_reach: 1.0,
             min_input_reach: 1.0,
@@ -3047,7 +3052,7 @@ fn the_updates_leg_pays_the_side_it_names() {
 
 /// The `unfed` cull is DETERMINISTIC and reads the coin's OWN number: the net with the highest ticket chance `p` leaves, so under the shipped setters (worst-first × `Um`)…
 #[test]
-fn unfed_cull_evicts_the_highest_ticket_chance() {
+fn unfed_cull_evicts_the_most_tickets() {
     let dir = std::env::temp_dir().join("gras-unfed-cull");
     let _ = std::fs::remove_dir_all(&dir);
     let mut eng = engine(&dir, 21).unwrap();
@@ -3075,19 +3080,17 @@ fn unfed_cull_evicts_the_highest_ticket_chance() {
     // default (`least_fit_fewest_updates`) — so the victim below is the highest-ticket net.
     eng.config.lottery.train_ticket = crate::engine::config::TrainTicket::LeastFitFewestUpdates;
     eng.config.evolution.crossover_cull_policy =
-        crate::engine::breed::cull::CrossCullPolicy::HighestTicketChance;
+        crate::engine::breed::cull::CrossCullPolicy::MostTickets;
 
     // Worst-first (pinned above), so the worst net has the highest `p` and is the one evicted.
     assert_eq!(
-        eng.select_highest_ticket_chance_victim()
-            .unwrap()
-            .as_deref(),
+        eng.select_most_tickets_victim().unwrap().as_deref(),
         Some(hashes[2].as_str())
     );
     // The mutation channel's `Unfed` arm runs the SAME selector: a net the lottery
     // starves loses its place to an immigrant too, not only to a crossover child.
     eng.config.evolution.mutation_cull_policy =
-        crate::engine::breed::cull::MutationCullPolicy::HighestTicketChance;
+        crate::engine::breed::cull::MutationCullPolicy::MostTickets;
     assert_eq!(
         eng.select_mutation_victim(5, 0).unwrap().as_deref(),
         Some(hashes[2].as_str())
@@ -3100,9 +3103,7 @@ fn unfed_cull_evicts_the_highest_ticket_chance() {
         eng.config.lottery.train_ticket.updates_armed(),
     );
     assert_eq!(
-        eng.select_highest_ticket_chance_victim()
-            .unwrap()
-            .as_deref(),
+        eng.select_most_tickets_victim().unwrap().as_deref(),
         Some(hashes[0].as_str())
     );
     assert_eq!(
@@ -3118,12 +3119,12 @@ fn unfed_cull_evicts_the_highest_ticket_chance() {
     // instead of inventing a ranking from an unbounded field.
     eng.config.lottery.train_merit_p_min = 1.0;
     assert_eq!(
-        eng.select_highest_ticket_chance_victim().unwrap(),
-        eng.select_lowest_fitness_victim().unwrap()
+        eng.select_most_tickets_victim().unwrap(),
+        eng.select_least_fit_victim().unwrap()
     );
     assert_eq!(
         eng.select_mutation_victim(5, 0).unwrap(),
-        eng.select_lowest_fitness_victim().unwrap()
+        eng.select_least_fit_victim().unwrap()
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -3160,19 +3161,17 @@ fn spent_cull_evicts_the_bad_net_that_already_spent_its_updates() {
     eng.config.lottery.train_ticket = crate::engine::config::TrainTicket::LeastFitFewestUpdates;
     eng.config.lottery.train_merit_p_min = 0.0;
     eng.config.evolution.crossover_cull_policy =
-        crate::engine::breed::cull::CrossCullPolicy::HighestTicketChance;
+        crate::engine::breed::cull::CrossCullPolicy::MostTickets;
     assert_eq!(
-        eng.select_highest_ticket_chance_victim()
-            .unwrap()
-            .as_deref(),
+        eng.select_most_tickets_victim().unwrap().as_deref(),
         Some(hashes[2].as_str()),
         "unfed takes the unproven worst net: highest ticket chance"
     );
 
     eng.config.evolution.crossover_cull_policy =
-        crate::engine::breed::cull::CrossCullPolicy::LowestFitnessMostUpdates;
+        crate::engine::breed::cull::CrossCullPolicy::LeastFitMostUpdates;
     assert_eq!(
-        eng.select_lowest_fitness_most_updates_victim()
+        eng.select_least_fit_most_updates_victim()
             .unwrap()
             .as_deref(),
         Some(hashes[1].as_str()),
@@ -3180,7 +3179,7 @@ fn spent_cull_evicts_the_bad_net_that_already_spent_its_updates() {
     );
     // The mutation channel's `Spent` arm runs the SAME selector.
     eng.config.evolution.mutation_cull_policy =
-        crate::engine::breed::cull::MutationCullPolicy::LowestFitnessMostUpdates;
+        crate::engine::breed::cull::MutationCullPolicy::LeastFitMostUpdates;
     assert_eq!(
         eng.select_mutation_victim(5, 0).unwrap().as_deref(),
         Some(hashes[1].as_str())
@@ -3189,7 +3188,7 @@ fn spent_cull_evicts_the_bad_net_that_already_spent_its_updates() {
     // Disarming the ticket's U leg does not blind the cull: the ranking reads `U` on its own.
     eng.config.lottery.train_ticket = eng.config.lottery.train_ticket.with_updates_armed(false);
     assert_eq!(
-        eng.select_lowest_fitness_most_updates_victim()
+        eng.select_least_fit_most_updates_victim()
             .unwrap()
             .as_deref(),
         Some(hashes[1].as_str()),
@@ -3206,14 +3205,12 @@ fn spent_cull_evicts_the_bad_net_that_already_spent_its_updates() {
         eng.state.net_mut(h).unwrap().step = updates;
     }
     assert_eq!(
-        eng.select_highest_ticket_chance_victim()
-            .unwrap()
-            .as_deref(),
+        eng.select_most_tickets_victim().unwrap().as_deref(),
         Some(hashes[0].as_str()),
         "best-first: the coin pays the best net, and unfed evicts it"
     );
     assert_eq!(
-        eng.select_lowest_fitness_most_updates_victim()
+        eng.select_least_fit_most_updates_victim()
             .unwrap()
             .as_deref(),
         Some(hashes[2].as_str()),
@@ -3227,8 +3224,8 @@ fn spent_cull_evicts_the_bad_net_that_already_spent_its_updates() {
     // With the lottery OFF there is no field to rank: degrade to the worst-score victim.
     eng.config.lottery.train_merit_p_min = 1.0;
     assert_eq!(
-        eng.select_lowest_fitness_most_updates_victim().unwrap(),
-        eng.select_lowest_fitness_victim().unwrap()
+        eng.select_least_fit_most_updates_victim().unwrap(),
+        eng.select_least_fit_victim().unwrap()
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -3756,6 +3753,30 @@ fn history_csv_writes_only_scored_clocks() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A runtime checkpoint hook fires at every durable tick, with that tick's clock —
+/// the moment the caller's own reading (the transformer's generation card) names.
+#[test]
+fn checkpoint_hook_fires_once_per_tick_with_its_clock() {
+    let dir = std::env::temp_dir().join("gras-checkpoint-hook");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut eng = engine(&dir, 7).unwrap();
+    eng.config.run.checkpoint_every = 2;
+    // Clocks are 0-based, so `5` runs 0..=4 and reaches two ticks (2 and 4).
+    eng.config.stop.max_steps = Some(5);
+    eng.seed_population_internal(vec![tiny_topology(7), tiny_topology(8)], Some(0.5))
+        .unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    eng.set_checkpoint_hook(move |_eng, clock| sink.lock().unwrap().push(clock));
+    eng.run().unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![2, 4],
+        "one fire per tick, clock = the tick it read"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A CHECKPOINT card is a reading, not the run's record: printing the field mid-race must leave
 /// `final-field.csv` to the stop, which is the file that names the end of the race.
 #[test]
@@ -3979,12 +4000,12 @@ fn resume_warns_on_a_cull_policy_mismatch_on_both_channels() {
             crate::trainer::TabularTrainer::new(loss_fn()),
         )
     };
-    // Legacy `""` reads `lowest_fitness`: a resume that also culls the crossover channel with
-    // `lowest_fitness` has no drift.
+    // Legacy `""` reads `least_fit` — the arm that header's run actually culled on, NOT today's
+    // `#[default]` (the spent arm): a resume that also culls the crossover channel with
+    // `least_fit` has no drift.
     let mut same = RaceConfig::defaults();
     same.population.pop_size = 2;
-    same.evolution.crossover_cull_policy =
-        crate::engine::breed::cull::CrossCullPolicy::LowestFitness;
+    same.evolution.crossover_cull_policy = crate::engine::breed::cull::CrossCullPolicy::LeastFit;
     let resumed = resume(same).expect("a blanked legacy policy must resume");
     assert!(resumed.behavioural_drift().is_empty());
     drop(resumed);
@@ -3998,10 +4019,9 @@ fn resume_warns_on_a_cull_policy_mismatch_on_both_channels() {
         .iter()
         .find(|d| d.label == "crossover_cull_policy")
         .expect("the crossover channel is named");
-    assert_eq!(row.recorded, "lowest_fitness");
+    assert_eq!(row.recorded, "least_fit");
     assert!(
-        row.undo
-            .contains("set_crossover_cull_policy(lowest_fitness)"),
+        row.undo.contains("set_crossover_cull_policy(least_fit)"),
         "{drift:?}"
     );
     drop(resumed);
@@ -4015,11 +4035,13 @@ fn resume_warns_on_a_cull_policy_mismatch_on_both_channels() {
         .iter()
         .find(|d| d.label == "mutation_cull_policy")
         .expect("the mutation channel is named");
-    assert_eq!(row.recorded, "lowest_fitness_most_updates");
+    // This header was written by a run whose default was the spent arm, so that is what it
+    // records — the legacy `""` mapping is the crossover branch's business, not this one.
+    assert_eq!(row.recorded, "least_fit_most_updates");
     assert!(row.current.to_lowercase().contains("random"), "{drift:?}");
     assert!(
         row.undo
-            .contains("set_mutation_cull_policy(lowest_fitness_most_updates)"),
+            .contains("set_mutation_cull_policy(least_fit_most_updates)"),
         "{drift:?}"
     );
 
@@ -4500,16 +4522,16 @@ fn champion_previous_load_failures_fall_back_to_random() {
     let _ = std::fs::remove_dir_all(&prior);
 }
 
-/// Inheritance is AUTOMATIC and ON by default: an unconfigured run looks for a compatible previous
-/// experiment by itself, and records nothing (falls back to an all-random batch) when there
+/// Inheritance is OPT-IN and OFF by default: an unconfigured run never looks at `results/`, so a
+/// small-box run cannot silently inherit champions built outside its search space.
 #[test]
-fn champion_previous_load_is_on_by_default_and_can_be_turned_off() {
+fn champion_previous_load_is_off_by_default_and_can_be_turned_on() {
     let defaults = RaceConfig::defaults();
-    assert!(defaults.run.champion_previous_load);
+    assert!(!defaults.run.champion_previous_load);
     assert!(defaults.run.champion_previous_dir.is_none());
 
-    // On by default: this tabular run finds no compatible tabular source (only the engine's own
-    // `results/`), so nothing is inherited and the batch is still full and all-random.
+    // Off by default: this tabular run finds nothing (no lookup happens) and the batch is still
+    // full and all-random.
     let dir = std::env::temp_dir().join("gras-seedprior-on");
     let _ = std::fs::remove_dir_all(&dir);
     let mut eng = engine(&dir, 7).unwrap();
@@ -4529,8 +4551,8 @@ fn champion_previous_load_is_on_by_default_and_can_be_turned_off() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 
-    // Explicit opt-out: no lookup, no receipt, still a full random population.
-    let dir = std::env::temp_dir().join("gras-seedprior-optout");
+    // Explicit opt-in: the lookup runs; with no compatible source it still fills the pop at random.
+    let dir = std::env::temp_dir().join("gras-seedprior-optin");
     let _ = std::fs::remove_dir_all(&dir);
     let config = RaceConfig {
         population: crate::engine::config::PopulationConfig {
@@ -4538,14 +4560,14 @@ fn champion_previous_load_is_on_by_default_and_can_be_turned_off() {
             ..Default::default()
         },
         run: crate::engine::config::RunSettings {
-            champion_previous_load: false,
+            champion_previous_load: true,
             ..Default::default()
         },
         ..RaceConfig::defaults()
     };
     let eng =
         crate::engine::TabularEngine::from_spec(crate::engine::start::run_spec::RunSpec::tabular(
-            tiny_dataset_dir("seedprior-optout"),
+            tiny_dataset_dir("seedprior-optin"),
             config,
             fitness(),
             crate::trainer::TabularTrainer::new(loss_fn()),
@@ -4553,7 +4575,7 @@ fn champion_previous_load_is_on_by_default_and_can_be_turned_off() {
             Some(dir.clone()),
         ))
         .unwrap();
-    assert_eq!(eng.state.live_count(), 2, "opt-out still fills the pop");
+    assert_eq!(eng.state.live_count(), 2, "opt-in still fills the pop");
     assert!(
         crate::state::load_engine_json(&dir)
             .unwrap()

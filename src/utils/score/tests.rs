@@ -143,6 +143,37 @@ fn next_token_accuracy_counts_positions() {
     assert!(next_token_accuracy(&flat, &target).is_err());
 }
 
+/// Mean gold probability, worked out by hand: position 0 is a coin flip over two
+/// characters (`0.5`), position 1 gives its truth `e/(1+e) ≈ 0.7311`, so the
+/// mean is `0.6156` — the same 1-of-2 hit count accuracy reports as `0.5`.
+#[test]
+fn next_token_mean_prob_reads_the_gold_probability_not_the_argmax() {
+    let pred = var(&[0.0, 0.0, 0.0, 1.0], &[1, 2, 2]);
+    let target = ids(&[0, 1], &[1, 2]);
+    let expected = (0.5 + std::f32::consts::E / (1.0 + std::f32::consts::E)) / 2.0;
+    let got = next_token_mean_prob(&pred, &target).unwrap();
+    assert!(
+        (got - expected).abs() < 1e-5,
+        "expected {expected}, got {got}"
+    );
+
+    // Same hits, different confidence: both nets are 2-for-2 by argmax, but the
+    // second one is near-certain on position 0 and must score higher.
+    let sure = var(&[4.0, 0.0, 0.0, 1.0], &[1, 2, 2]);
+    let sure_got = next_token_mean_prob(&sure, &target).unwrap();
+    assert!(
+        sure_got > got,
+        "a sharper hit must score higher: {sure_got} <= {got}"
+    );
+    assert!(
+        (next_token_accuracy(&pred, &target).unwrap()
+            - next_token_accuracy(&sure, &target).unwrap())
+        .abs()
+            < 1e-6,
+        "accuracy cannot see the confidence change this metric is for"
+    );
+}
+
 /// The tabular loss and this one are NOT interchangeable: this rank-2 input
 /// is rejected loudly instead of being averaged over the wrong axis.
 #[test]
@@ -159,6 +190,56 @@ fn next_token_nll_refuses_float_targets() {
     let pred = var(&[0.0, 0.0, 1.0, 0.0], &[1, 2, 2]);
     let float_target = var(&[0.0, 1.0], &[1, 2]);
     assert!(next_token_nll(&pred, &float_target).is_err());
+}
+
+/// The stratified weights are mean-ONE over the characters that appear, scale as
+/// `1/frequency` for `alpha = 1`, and leave an unseen id at zero (it can never be
+/// a target, so it must not silently become a weight).
+#[test]
+fn inverse_frequency_weights_are_mean_one_and_ignore_unseen_ids() {
+    let w = inverse_frequency_weights(&[0, 1000, 250, 250], 1.0, 10.0);
+    assert_eq!(w[0], 0.0, "an unseen id must carry no weight");
+    let mean = (w[1] + w[2] + w[3]) / 3.0;
+    assert!((mean - 1.0).abs() < 1e-5, "mean {mean}");
+    // 4x rarer => 4x the weight under full inverse frequency.
+    assert!((w[2] / w[1] - 4.0).abs() < 1e-4, "{} vs {}", w[2], w[1]);
+    // `alpha = 0` is plain NLL: every present token weighs the same.
+    let plain = inverse_frequency_weights(&[0, 1000, 250, 250], 0.0, 10.0);
+    assert_eq!(&plain[1..], &[1.0, 1.0, 1.0]);
+}
+
+/// With uniform weights the stratified loss IS the plain NLL — the two share one
+/// torso, so this pins that they cannot drift apart.
+#[test]
+fn weighted_nll_with_uniform_weights_equals_the_plain_loss() {
+    let pred = var(&[0.0, 0.0, 1.0, 0.0], &[1, 2, 2]);
+    let target = ids(&[0, 1], &[1, 2]);
+    let plain = next_token_nll(&pred, &target).unwrap();
+    let got = next_token_weighted_nll_loss(&pred, &target, &[1.0, 1.0])
+        .unwrap()
+        .data()
+        .item()
+        .unwrap() as f32;
+    assert!((got - plain).abs() < 1e-5, "plain {plain}, weighted {got}");
+}
+
+/// Weighting is per GOLD token and normalised by the weight sum: 1 and 3 on two
+/// positions of `ln 2` and `ln(1+e)` must be `(ln2 + 3 ln(1+e)) / 4`, not the
+/// unweighted mean and not the weighted sum.
+#[test]
+fn weighted_nll_counts_each_gold_token_by_its_weight() {
+    let pred = var(&[0.0, 0.0, 1.0, 0.0], &[1, 2, 2]);
+    let target = ids(&[0, 1], &[1, 2]);
+    let expected = (2.0f32.ln() + 3.0 * (1.0 + std::f32::consts::E).ln()) / 4.0;
+    let got = next_token_weighted_nll_loss(&pred, &target, &[1.0, 3.0])
+        .unwrap()
+        .data()
+        .item()
+        .unwrap() as f32;
+    assert!(
+        (got - expected).abs() < 1e-5,
+        "expected {expected}, got {got}"
+    );
 }
 
 #[test]

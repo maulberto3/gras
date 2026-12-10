@@ -14,6 +14,7 @@ pub(crate) fn topology_options_strategy() -> impl Strategy<Value = TopologyOptio
     )
         .prop_map(
             |(seed, min_in, min_out, input_dim, output_dim)| TopologyOptions {
+                attn_ffn: false,
                 unique_source_per_target: true,
                 input_reach: 1.0,
                 min_input_reach: 1.0,
