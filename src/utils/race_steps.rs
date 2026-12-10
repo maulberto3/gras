@@ -273,6 +273,7 @@ mod tests {
         let mut topo = Topology::new(
             3,
             Some(TopologyOptions {
+                attn_ffn: false,
                 input_dim: Some(4),
                 output_dim: Some(2),
                 dropout_prob,

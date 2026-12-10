@@ -208,6 +208,7 @@ impl Network {
                         seq_len as i64,
                         device,
                         dtype,
+                        graph.options.attn_ffn,
                     )?;
                     // eli5: flodl's init is unseeded — overwrite it with the run's
                     // draw, or the same blueprint rebuilds different weights.

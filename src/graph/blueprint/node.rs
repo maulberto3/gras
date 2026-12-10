@@ -844,6 +844,7 @@ mod tests {
             span_out in 0usize..4,
         ) {
             let opts = TopologyOptions {
+        attn_ffn: false,
                 unique_source_per_target: true,
                 topology_seed: 16,
                 min_hidden_num_nodes: 2,

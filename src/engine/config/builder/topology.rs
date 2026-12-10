@@ -212,6 +212,16 @@ impl RaceConfigBuilder {
         self
     }
 
+    /// RESIDUAL FFN: make every attention body a whole transformer block —
+    /// `x + attn(x)` then `x + swiglu(x)` (~8/3·d inner width).
+    ///
+    /// eli5: this is the MLP half and the identity paths a real block has. Off by
+    /// default; only meaningful when `body_pool` may draw `attn`.
+    pub fn set_topology_attn_ffn(mut self, enabled: bool) -> Self {
+        self.cfg.topology.options.attn_ffn = enabled;
+        self
+    }
+
     /// RECURRENCE: feed each hidden node's pre-activation back through its own layer once
     /// (`true`, the default), and sweep the whole graph twice when input and output widths
     /// are equal. `false` is the ordinary single pass.

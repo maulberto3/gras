@@ -104,6 +104,20 @@ pub struct TopologyOptions {
     /// so a run that does not ask for it serialises exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_dim: Option<usize>,
+    /// RESIDUAL FFN: an attention body becomes a whole transformer block —
+    /// `x + attn(x)`, then `x + swiglu(x)` with an inner width of ~8/3·d.
+    ///
+    /// eli5: an attention node alone has no MLP, so an attn-only net never spends
+    /// parameters on per-token features and has no identity path through a node.
+    /// This adds both (the MiniMind/PyTorch block's shape), and it is off by
+    /// default so an existing blueprint rebuilds byte-identically.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub attn_ffn: bool,
+}
+
+/// Serde helper: keep `false` out of the JSON, so old blueprints hash the same.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 // `dropout_prob: f32` isn't `Eq`/`Hash`, so these are manual: every other field compares normally,
@@ -128,6 +142,7 @@ impl PartialEq for TopologyOptions {
             && self.feature_split == other.feature_split
             && self.seq_len == other.seq_len
             && self.embedding_dim == other.embedding_dim
+            && self.attn_ffn == other.attn_ffn
     }
 }
 
@@ -153,6 +168,7 @@ impl std::hash::Hash for TopologyOptions {
         self.feature_split.hash(state);
         self.seq_len.hash(state);
         self.embedding_dim.hash(state);
+        self.attn_ffn.hash(state);
     }
 }
 
@@ -271,6 +287,8 @@ impl Default for TopologyOptions {
             weight_seed: None,
             seq_len: None,
             embedding_dim: None,
+            // Off: every existing blueprint must rebuild exactly as it did.
+            attn_ffn: false,
         }
     }
 }
