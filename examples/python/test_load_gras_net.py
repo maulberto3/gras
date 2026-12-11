@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Regression test for `load_gras_net.py`'s seeded weight init.
 
-gras builds every net from its `topology_seed` with a `fastrand` wyrand draw of
-`uniform[-1/sqrt(in), 1/sqrt(in)]`; `load_gras_net` ports that RNG so the SAME
-topology + seed reproduces flodl's INITIAL weights bit-for-bit. This test pins the
-port against a reference produced by Rust's `Network::build` (see
-`src/utils/safetensors.rs`, `bridged_topo` + topology_seed 7), so a change to the
-RNG or the draw order fails here instead of silently perturbing every load.
+gras builds every net from its `topology_seed` with a `fastrand` wyrand draw of a
+normal truncated at ±2σ (`σ = 1/sqrt(3·fan_in)`); `load_gras_net` ports that RNG and
+the Box–Muller/rejection draw so the SAME topology + seed reproduces gras's INITIAL
+weights bit-for-bit. This test pins the port against a reference produced by Rust's
+`Network::build` (see `src/utils/safetensors.rs`, `bridged_topo` + topology_seed 7),
+so a change to the RNG or the draw order fails here instead of silently perturbing
+every load.
 
 Run: `python examples/python/test_load_gras_net.py` (needs `torch`).
 
@@ -54,24 +55,24 @@ TOPOLOGY = {
 
 # sha256 of each tensor's raw little-endian float32 bytes, from the Rust dump.
 EXPECTED_HASHES = {
-    "node0.bias": "a4f102618cb6f6b0",
-    "node0.weight": "7788e3e8f52348fe",
-    "node1.bias": "2b0cee055e130f30",
-    "node1.weight": "a790c2ceb29adb8d",
-    "node2.bias": "589c46ceb4d930c1",
-    "node2.weight": "b87d8d7532ff982a",
-    "proj2_1_0.bias": "82d4622f98e35b9e",
-    "proj2_1_0.weight": "b55945cfcfa3a265",
+    "node0.bias": "e6d42cecbae7e87d",
+    "node0.weight": "65a169373149ea87",
+    "node1.bias": "e68f09b88cf9e965",
+    "node1.weight": "b5a929ed945000c2",
+    "node2.bias": "889890018b1cde28",
+    "node2.weight": "fc6f2f83324526f9",
+    "proj2_1_0.bias": "0b24183ecd3e16c1",
+    "proj2_1_0.weight": "55f1c2a2fd0f1c01",
 }
 
 # A few literal values, so a hash mismatch is debuggable without re-running Rust.
 EXPECTED_SAMPLES = {
-    ("node0.bias", 0): -0.338384748,
-    ("node0.bias", 3): 0.480536401,
-    ("node1.weight", 0, 0): -0.004696516,
-    ("node1.weight", 0, 2): 0.057575166,
-    ("proj2_1_0.weight", 0, 1): -0.146411985,
-    ("proj2_1_0.bias", 2): -0.079962678,
+    ("node0.bias", 0): -0.059833717,
+    ("node0.bias", 3): -0.439633161,
+    ("node1.weight", 0, 0): -0.059745193,
+    ("node1.weight", 0, 2): -0.051600456,
+    ("proj2_1_0.weight", 0, 1): 0.033768397,
+    ("proj2_1_0.bias", 2): 0.037821561,
 }
 
 

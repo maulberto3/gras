@@ -27,9 +27,10 @@ impl Network {
                 vals.len()
             )));
         }
-        let bound = 1.0 / (in_dim as f64).sqrt();
-        let w: Vec<f64> = vals[..n].iter().map(|v| v * bound).collect();
-        let b: Vec<f64> = vals[n..need].iter().map(|v| v * bound).collect();
+        // The inventory holds unit-scale draws, so every net reads its own fan-in scale here.
+        let std = crate::utils::seed::init_std(in_dim as usize);
+        let w: Vec<f64> = vals[..n].iter().map(|v| v * std).collect();
+        let b: Vec<f64> = vals[n..need].iter().map(|v| v * std).collect();
         let (weight, bias) = match dtype {
             DType::Float64 => (
                 Tensor::from_f64(&w, &[out_dim, in_dim], device)?,
@@ -50,8 +51,13 @@ impl Network {
         })
     }
 
-    /// Create a `Linear(in → out)` layer from the seeded RNG (replicating flodl's
-    /// init distributions); `None` falls back to flodl's internal RNG.
+    /// Create a `Linear(in → out)` layer from the seeded RNG; `None` falls back to
+    /// flodl's internal RNG.
+    ///
+    /// Every initial value — weight and bias — is a normal truncated at ±2σ around zero,
+    /// with σ = [`init_std`](crate::utils::seed::init_std) of the fan-in. This is the one
+    /// place the Gaussian rule is spelled for a `Linear`; attention and embedding bodies
+    /// call the same helper.
     pub(crate) fn create_linear_with_seed(
         in_dim: i64,
         out_dim: i64,
@@ -74,30 +80,25 @@ impl Network {
             return Ok(layer);
         };
         let n = (out_dim * in_dim) as usize;
-        let bound = 1.0 / (in_dim as f64).sqrt();
+        let std = crate::utils::seed::init_std(in_dim as usize);
+        let mut draw = || crate::utils::seed::trunc_normal(rng, std);
         let w = match dtype {
             DType::Float64 => {
-                let data: Vec<f64> = (0..n).map(|_| (rng.f64() * 2.0 - 1.0) * bound).collect();
+                let data: Vec<f64> = (0..n).map(|_| draw()).collect();
                 Tensor::from_f64(&data, &[out_dim, in_dim], device)?
             }
             _ => {
-                let data: Vec<f32> = (0..n)
-                    .map(|_| ((rng.f64() * 2.0 - 1.0) * bound) as f32)
-                    .collect();
+                let data: Vec<f32> = (0..n).map(|_| draw() as f32).collect();
                 Self::tensor_at(&data, &[out_dim, in_dim], device, dtype)?
             }
         };
         let b = match dtype {
             DType::Float64 => {
-                let data: Vec<f64> = (0..out_dim as usize)
-                    .map(|_| (rng.f64() * 2.0 - 1.0) * bound)
-                    .collect();
+                let data: Vec<f64> = (0..out_dim as usize).map(|_| draw()).collect();
                 Tensor::from_f64(&data, &[out_dim], device)?
             }
             _ => {
-                let data: Vec<f32> = (0..out_dim as usize)
-                    .map(|_| ((rng.f64() * 2.0 - 1.0) * bound) as f32)
-                    .collect();
+                let data: Vec<f32> = (0..out_dim as usize).map(|_| draw() as f32).collect();
                 Self::tensor_at(&data, &[out_dim], device, dtype)?
             }
         };

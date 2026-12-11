@@ -236,9 +236,11 @@ const GOLDEN_SPEC_HASH: &str = "9e7e803ba6116c7a";
 const GOLDEN_PARAMS: usize = 55;
 /// Parameter tensors the same genome hands to an optimizer (weight + bias each).
 const GOLDEN_PARAM_TENSORS: usize = 6;
-/// Hash of every weight in `export_weights` order.
-const GOLDEN_WEIGHT_HASH: u64 = 13_813_548_145_229_796_291;
+/// Hash of every weight in `export_weights` order. Re-shot when the initial draw moved from a
+/// uniform to a ±2σ truncated normal (see `utils::seed::trunc_normal`) — the draw's SHAPE
+/// changed, deliberately, and every number below it moved with it.
+const GOLDEN_WEIGHT_HASH: u64 = 7_917_290_579_990_620_155;
 /// Hash of the `[4, 1]` forward output.
-const GOLDEN_FORWARD_HASH: u64 = 17_234_699_287_021_658_381;
+const GOLDEN_FORWARD_HASH: u64 = 12_875_980_428_300_284_400;
 /// Attention genome: `4·4²+4·4` in the middle node instead of `4²+4`.
 const GOLDEN_ATTN_PARAMS: usize = 120;
