@@ -104,9 +104,9 @@ const LEARNING_RATE: f32 = 1e-3;
 /// Gradient-norm clip before the optimizer step; 0 disables it.
 const GRAD_CLIP: f32 = 2.0;
 /// Rows per train batch, drawn from the engine's shared stream.
-const BATCH_SIZE: usize = 32;
+const BATCH_SIZE: usize = 16;
 /// Rows per eval batch — the ranking signal; raising it resolves fitness more finely.
-const EVAL_BATCH_SIZE: usize = 64;
+const EVAL_BATCH_SIZE: usize = 128;
 /// Label smoothing in the cross-entropy target (0 = hard labels).
 const LABEL_SMOOTHING: f32 = 0.1;
 /// Peak input jitter std on a challenge step, scaled by `1 − last_accuracy`, so a weak net
@@ -363,20 +363,36 @@ struct Cli {
     #[arg(long, value_name = "NAME", default_value = RUN_NAME, help_heading = "Run")]
     run_name: String,
 
-    /// Accuracy bar (window centre): ENDS the race the clock the field reaches it. Read in the
-    /// run's own direction, so it also works on a minimize metric; a bar nothing reaches never fires.
+    /// Score bar (window centre): ENDS the race the clock the field reaches it — satisficing instead
+    /// of optimizing. Read in the run's own direction, so it also works on a minimize metric; a bar
+    /// nothing reaches never fires (pair it with `--stop-not-reached-by` for a deadline).
     #[arg(
         long,
         value_name = "F32",
         default_value_t = 0.85,
         help_heading = "Stop"
     )]
-    stop_accuracy: f32,
+    stop_score: f32,
 
     /// Clocks the best score may sit still (no gain over 0.001) before the race stops — no bar of
     /// its own, so it also fires below the bar above; `0` = no-change stop off.
     #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Stop")]
     stop_patience: usize,
+
+    /// Dataset directory (any gras-format dataset works; unset: the `DATA_DIR` const).
+    #[arg(long, value_name = "DIR", help_heading = "Data")]
+    data_dir: Option<PathBuf>,
+
+    /// Generate random-label data when the dataset is missing — SMOKE TEST only, never a real race.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = false,
+        help_heading = "Data"
+    )]
+    synthetic: bool,
 
     /// Per-(net, step) chance the anti-plateau input challenge fires; `0` disables it.
     #[arg(
@@ -420,13 +436,13 @@ struct Cli {
     // Flattened HERE, not first: clap orders help sections by first appearance, so the
     // example's own "Run" / "Stop" / "Challenge" flags have to come before the shared
     // block, while the shared sections (Tickets → Elites) keep their own order.
-    /// Every engine knob shared with the other example (`examples/common/mod.rs`).
-    #[command(flatten)]
-    engine: EngineArgs,
-
     /// The trainer-side knobs both examples agree on (`--optimizer`).
     #[command(flatten)]
     train: common::TrainerArgs,
+
+    /// Every engine knob shared with the other example (`examples/common/mod.rs`).
+    #[command(flatten)]
+    engine: EngineArgs,
 
     /// Candidates one mutation may spend clearing the floor; the most novel refusal is taken anyway.
     #[arg(long, value_name = "N", default_value_t = 5, help_heading = "Mutation")]
@@ -512,7 +528,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "P",
-        default_value_t = 0.20,
+        default_value_t = 0.10,
         help_heading = "Search space"
     )]
     dropout: f32,
@@ -531,21 +547,6 @@ struct Cli {
         help_heading = "Search space"
     )]
     recur: bool,
-
-    /// Dataset directory (any gras-format dataset works; unset: the `DATA_DIR` const).
-    #[arg(long, value_name = "DIR", help_heading = "Data")]
-    data_dir: Option<PathBuf>,
-
-    /// Generate random-label data when the dataset is missing — SMOKE TEST only, never a real race.
-    #[arg(
-        long,
-        value_name = "BOOL",
-        num_args = 0..=1,
-        default_missing_value = "true",
-        default_value_t = false,
-        help_heading = "Data"
-    )]
-    synthetic: bool,
 }
 
 /// The body reads `cli.pop`, `cli.max_steps`, … — the overlay never hides a knob.
@@ -556,9 +557,35 @@ impl std::ops::Deref for Cli {
     }
 }
 
+/// The shared flags whose DEFAULT this example re-stamps: the arguments (and their `--help` rows)
+/// still come from `common::EngineArgs`, so all three examples read the same — only the value a
+/// bare `mnist` starts from is its own. MNIST's field turns over harder than the toy examples':
+/// 10% / 5% per channel with 10-update shields, paid from learning (`--evolve-every-updates`).
+const DEFAULT_OVERRIDES: &[(&str, &str)] = &[
+    ("train_ticket", "most-fit"),
+    ("crossover_cull_policy", "least-fit-most-updates"),
+    ("crossover_turnover", "0.1"),
+    ("crossover_probation", "10"),
+    ("mutation_cull_policy", "least-fit"),
+    ("mutation_turnover", "0.05"),
+    ("mutation_probation", "10"),
+];
+
+/// Parse the CLI with this example's defaults in place. `mut_arg` rewrites the default on the SAME
+/// argument, so `--help` prints the value a bare run uses and parsing below reads it back — one
+/// source of truth, and no `Option`-wrapping of knobs that every other example keeps plain.
+fn parse_cli() -> Cli {
+    let mut cmd = <Cli as clap::CommandFactory>::command();
+    for (id, value) in DEFAULT_OVERRIDES {
+        cmd = cmd.mut_arg(*id, |arg| arg.default_value(value));
+    }
+    let matches = cmd.get_matches();
+    <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
+}
+
 /// Wire the config → run the race; prints the verdict.
 fn main() {
-    let cli = <Cli as clap::Parser>::parse();
+    let cli = parse_cli();
     // `--log-level` wins over the default reporting shape; the sinks are installed here.
     let log_level = common::init_logging(&cli.log_level);
 
@@ -599,7 +626,7 @@ fn main() {
     // STOP 2 of 3: the bar. `best_smoothed_fitness` is the window CENTRE, compared in the run's
     // direction (`common::bar_reached`) so the flag survives a switch to a minimize metric — the
     // step budget and the no-change stop below are the other two criteria.
-    let bar = cli.stop_accuracy;
+    let bar = cli.stop_score;
     let direction = fitness.direction();
     let builder = common::engine_config(TabularRaceConfig::builder(), &cli.engine, log_level)
         // This example's own half: the flags whose default is its identity.
@@ -614,7 +641,7 @@ fn main() {
         .set_topology_hidden_dim_stride(cli.hidden_dim_stride)
         .set_topology_dropout_prob(cli.dropout)
         .set_mutation_novelty_draws(cli.mutation_novelty_draws)
-        .set_stop_custom(move |snap: &RaceSnapshot| common::bar_reached(bar, snap))
+        .set_stop_custom(common::stop_bar(bar, cli.engine.stop_not_reached_by))
         // The data's own widths: 784 pixels in, 10 labels out.
         .set_topology_input_dim(d_in)
         .set_topology_output_dim(d_out);

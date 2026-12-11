@@ -19,16 +19,29 @@ pub enum CrossCullPolicy {
     Random,
     /// **MostTickets** — evict the net the coin pays MOST: the highest ticket chance `p = p_min + (p_max - p_min) x f` among the graded nets, deterministic with the…
     MostTickets,
-    /// **LeastFitMostUpdates** — evict the net with the highest `Fm⁻ × (1 − Um⁻)`: the lowest-fitness net that has ALSO spent its updates. The crate default: a weak net the lottery has NOT paid yet outranks a weak net that trained and stayed weak, so a newborn gets its updates before it gets a tombstone.
+    /// **LeastFitMostUpdates** — evict the net with the highest `Fm⁻ × (1 − Um⁻)`: the lowest-fitness net that has ALSO spent its updates. The crossover default: a weak net the lottery has NOT paid yet outranks a weak net that trained and stayed weak, so a newborn gets its updates before it gets a tombstone. A crossover child replaces a net that has already been judged, which is why this channel carries the accountability leg.
     #[default]
     LeastFitMostUpdates,
 }
 
+impl CrossCullPolicy {
+    /// The spelling `engine.json` records, the log prints and every flag value uses:
+    /// HYPHENATED, like the flags themselves (`--crossover-cull-policy least-fit`). Every
+    /// pre-2.5 header wrote the underscores; [`FromStr`](std::str::FromStr) folds `-` to `_`,
+    /// so those still parse and an old run resumes with no drift.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CrossCullPolicy::LeastFit => "least-fit",
+            CrossCullPolicy::Random => "random",
+            CrossCullPolicy::MostTickets => "most-tickets",
+            CrossCullPolicy::LeastFitMostUpdates => "least-fit-most-updates",
+        }
+    }
+}
+
 impl std::fmt::Display for CrossCullPolicy {
-    /// The STABLE spelling recorded in `engine.json` and the run manifest (snake_case,
-    /// not the `Debug` casing): a header written today must read the same tomorrow.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str((*self).into())
+        f.write_str(self.as_str())
     }
 }
 
@@ -37,7 +50,14 @@ impl std::str::FromStr for CrossCullPolicy {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
+        // `-` and `_` are the same key: the recorded spelling is hyphenated, and every header
+        // written before 2.5 is not, so both must land on one arm.
+        match s
+            .trim()
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "_")
+            .as_str()
+        {
             "least_fit" | "lowest_fitness" | "worst" => Ok(Self::LeastFit),
             "random" => Ok(Self::Random),
             "most_tickets" | "highest_ticket_chance" | "unfed" => Ok(Self::MostTickets),
@@ -45,7 +65,7 @@ impl std::str::FromStr for CrossCullPolicy {
                 Ok(Self::LeastFitMostUpdates)
             }
             _ => Err(format!(
-                "{s}: expected least_fit, random, most_tickets or least_fit_most_updates"
+                "{s}: expected least-fit, random, most-tickets or least-fit-most-updates"
             )),
         }
     }
@@ -85,22 +105,40 @@ impl CrossCullPolicy {
 pub enum MutationCullPolicy {
     /// **LeastFit** — evict the net with the lowest smoothed fitness, deterministically
     /// (mirrors [`CrossCullPolicy::LeastFit`]). Risk: a newborn, which is the lowest-fitness
-    /// net until it has been paid, is exactly the victim.
+    /// net until it has been paid, is exactly the victim — the lottery pays it first, and its
+    /// born shield covers the gap.
+    ///
+    /// The mutation default: an immigrant is a RANDOM net, not a descendant, so there is no
+    /// "did it use its updates" question to ask. This arm takes the strict current minimum, so
+    /// it can never evict a leader, and it needs no graded lottery field to have a victim.
+    #[default]
     LeastFit,
     /// **Random** — evict a uniformly random live net, at the cost of occasionally
     /// losing a good one.
     Random,
     /// **MostTickets** — the SAME selector as [`CrossCullPolicy::MostTickets`]: evict the net the train-eval lottery pays the most (the highest `p` among the…
     MostTickets,
-    /// **LeastFitMostUpdates** — the SAME selector as [`CrossCullPolicy::LeastFitMostUpdates`] and the crate default on both channels: evict the net with the highest `Fm⁻ × (1 − Um⁻)`, so the slot goes to…
-    #[default]
+    /// **LeastFitMostUpdates** — the SAME selector as [`CrossCullPolicy::LeastFitMostUpdates`]: evict the net with the highest `Fm⁻ × (1 − Um⁻)`, so the slot goes to…
     LeastFitMostUpdates,
+}
+
+impl MutationCullPolicy {
+    /// The spelling `engine.json` records, the log prints and every flag value uses:
+    /// HYPHENATED, like the flags themselves. Pre-2.5 underscore spellings still parse.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MutationCullPolicy::LeastFit => "least-fit",
+            MutationCullPolicy::Random => "random",
+            MutationCullPolicy::MostTickets => "most-tickets",
+            MutationCullPolicy::LeastFitMostUpdates => "least-fit-most-updates",
+        }
+    }
 }
 
 impl std::fmt::Display for MutationCullPolicy {
     /// The STABLE spelling recorded in `engine.json` and the run manifest.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str((*self).into())
+        f.write_str(self.as_str())
     }
 }
 
@@ -109,7 +147,14 @@ impl std::str::FromStr for MutationCullPolicy {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
+        // `-` and `_` are the same key: the recorded spelling is hyphenated, and every header
+        // written before 2.5 is not, so both must land on one arm.
+        match s
+            .trim()
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "_")
+            .as_str()
+        {
             "least_fit" | "lowest_fitness" | "worst" => Ok(Self::LeastFit),
             "random" => Ok(Self::Random),
             "most_tickets" | "highest_ticket_chance" | "unfed" => Ok(Self::MostTickets),
@@ -117,7 +162,7 @@ impl std::str::FromStr for MutationCullPolicy {
                 Ok(Self::LeastFitMostUpdates)
             }
             _ => Err(format!(
-                "{s}: expected least_fit, random, most_tickets or least_fit_most_updates"
+                "{s}: expected least-fit, random, most-tickets or least-fit-most-updates"
             )),
         }
     }
@@ -292,26 +337,30 @@ mod spelling_pins {
     use super::*;
     use std::str::FromStr;
 
-    /// One spelling table, both channels: the cull policy a flag names is the one recorded.
+    /// One spelling table, both channels: the cull policy a flag names is the one recorded, and
+    /// the pre-2.5 underscore spelling of every arm still parses to that same arm.
     #[test]
     fn cull_policy_spellings_hold() {
-        for (v, s) in [
-            (CrossCullPolicy::LeastFit, "least_fit"),
-            (CrossCullPolicy::Random, "random"),
-            (CrossCullPolicy::MostTickets, "most_tickets"),
+        for (v, s, legacy) in [
+            (CrossCullPolicy::LeastFit, "least-fit", "least_fit"),
+            (CrossCullPolicy::Random, "random", "random"),
+            (CrossCullPolicy::MostTickets, "most-tickets", "most_tickets"),
             (
                 CrossCullPolicy::LeastFitMostUpdates,
+                "least-fit-most-updates",
                 "least_fit_most_updates",
             ),
         ] {
             assert_eq!(v.to_string(), s);
             assert_eq!(CrossCullPolicy::from_str(s).unwrap(), v);
+            assert_eq!(CrossCullPolicy::from_str(legacy).unwrap(), v);
             assert_eq!(MutationCullPolicy::from_str(s).unwrap().to_string(), s);
+            assert_eq!(MutationCullPolicy::from_str(legacy).unwrap().to_string(), s);
         }
         assert!(
             CrossCullPolicy::from_str("nope")
                 .unwrap_err()
-                .contains("expected least_fit")
+                .contains("expected least-fit")
         );
     }
 }

@@ -318,16 +318,111 @@ struct Cli {
     )]
     challenge_prob: f32,
 
+    /// Adam step size for the REINFORCE update.
+    #[arg(long, value_name = "F32", default_value_t = LEARNING_RATE, help_heading = "Model (RL)")]
+    lr: f32,
+
+    /// Gradient-norm clip before the optimizer step; 0 disables it.
+    #[arg(long, value_name = "F32", default_value_t = GRAD_CLIP, help_heading = "Model (RL)")]
+    grad_clip: f32,
+
+    /// Matches each net plays per step — the learning signal.
+    #[arg(long, value_name = "N", default_value_t = MATCHES_PER_STEP, help_heading = "Model (RL)")]
+    matches_per_step: usize,
+
+    /// Matches each net plays per EVAL pass — the ranking signal; raising it resolves fitness more finely.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = EVAL_MATCHES_PER_STEP,
+        help_heading = "Model (RL)"
+    )]
+    eval_matches_per_step: usize,
+
+    /// What the net is told about the past: `none`, `delta` (obs − prev) or a smoothed `ema`; the fed row doubles.
+    #[arg(
+        long,
+        value_name = "KIND",
+        value_parser = ["none", "delta", "ema"],
+        default_value = "none",
+        help_heading = "Policy (RL)"
+    )]
+    obs_memory: String,
+
+    /// EMA β for `--obs-memory ema`. Clamped to `0.0 …= 1.0`.
+    #[arg(
+        long,
+        value_name = "F32",
+        default_value_t = 0.9,
+        help_heading = "Policy (RL)"
+    )]
+    obs_memory_beta: f32,
+
+    /// Exam axis: `true` draws fresh shared starts every CLOCK, `false` restores the ERA exam.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = true,
+        help_heading = "Policy (RL)"
+    )]
+    per_clock_exam: bool,
+
+    /// `turns` ranks on episode length, `return` on the reward total — either changes the trainer blob.
+    #[arg(
+        long,
+        value_name = "KIND",
+        value_parser = ["turns", "return"],
+        default_value = "turns",
+        help_heading = "Policy (RL)"
+    )]
+    signal: String,
+
+    /// Discount γ shaping the per-turn returns the GRADIENT uses; the fitness stays undiscounted.
+    #[arg(long, value_name = "GAMMA", default_value_t = DISCOUNT, help_heading = "Policy (RL)")]
+    discount: f32,
+
+    /// TRAIN arm: `argmax` or `softmax` sampling at T from the episode's own seeded generator.
+    #[arg(
+        long,
+        value_name = "RULE",
+        value_parser = ["argmax", "softmax"],
+        default_value = "argmax",
+        help_heading = "Policy (RL)"
+    )]
+    action_rule: String,
+
+    /// EXAM arm, independent of `--action-rule`; shares `--softmax-temperature`.
+    #[arg(
+        long,
+        value_name = "RULE",
+        value_parser = ["argmax", "softmax"],
+        default_value = "argmax",
+        help_heading = "Policy (RL)"
+    )]
+    eval_action_rule: String,
+
+    /// Temperature T for the softmax arm — SHARED by `--action-rule` and `--eval-action-rule`:
+    /// smaller sharpens toward argmax, larger flattens the policy.
+    #[arg(
+        long,
+        value_name = "T",
+        default_value_t = ACTING_TEMPERATURE,
+        help_heading = "Policy (RL)"
+    )]
+    softmax_temperature: f32,
+
     // Flattened HERE, not first: clap orders help sections by first appearance, so the
     // example's own "Run" / "Stop" / "Challenge" flags have to come before the shared
     // block, while the shared sections (Tickets → Elites) keep their own order.
-    /// Every engine knob shared with the other example (`examples/common/mod.rs`).
-    #[command(flatten)]
-    engine: EngineArgs,
-
     /// The trainer-side knobs both examples agree on (`--optimizer`).
     #[command(flatten)]
     train: common::TrainerArgs,
+
+    /// Every engine knob shared with the other example (`examples/common/mod.rs`).
+    #[command(flatten)]
+    engine: EngineArgs,
 
     /// Candidates one mutation may spend clearing the floor; the most novel refusal is taken anyway.
     #[arg(
@@ -435,101 +530,6 @@ struct Cli {
         help_heading = "Search space"
     )]
     recur: bool,
-
-    /// Adam step size for the REINFORCE update.
-    #[arg(long, value_name = "F32", default_value_t = LEARNING_RATE, help_heading = "Model (RL)")]
-    lr: f32,
-
-    /// Gradient-norm clip before the optimizer step; 0 disables it.
-    #[arg(long, value_name = "F32", default_value_t = GRAD_CLIP, help_heading = "Model (RL)")]
-    grad_clip: f32,
-
-    /// Matches each net plays per step — the learning signal.
-    #[arg(long, value_name = "N", default_value_t = MATCHES_PER_STEP, help_heading = "Model (RL)")]
-    matches_per_step: usize,
-
-    /// Matches each net plays per EVAL pass — the ranking signal; raising it resolves fitness more finely.
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = EVAL_MATCHES_PER_STEP,
-        help_heading = "Model (RL)"
-    )]
-    eval_matches_per_step: usize,
-
-    /// What the net is told about the past: `none`, `delta` (obs − prev) or a smoothed `ema`; the fed row doubles.
-    #[arg(
-        long,
-        value_name = "KIND",
-        value_parser = ["none", "delta", "ema"],
-        default_value = "none",
-        help_heading = "Policy (RL)"
-    )]
-    obs_memory: String,
-
-    /// EMA β for `--obs-memory ema`. Clamped to `0.0 …= 1.0`.
-    #[arg(
-        long,
-        value_name = "F32",
-        default_value_t = 0.9,
-        help_heading = "Policy (RL)"
-    )]
-    obs_memory_beta: f32,
-
-    /// Exam axis: `true` draws fresh shared starts every CLOCK, `false` restores the ERA exam.
-    #[arg(
-        long,
-        value_name = "BOOL",
-        num_args = 0..=1,
-        default_missing_value = "true",
-        default_value_t = true,
-        help_heading = "Policy (RL)"
-    )]
-    per_clock_exam: bool,
-
-    /// `turns` ranks on episode length, `return` on the reward total — either changes the trainer blob.
-    #[arg(
-        long,
-        value_name = "KIND",
-        value_parser = ["turns", "return"],
-        default_value = "turns",
-        help_heading = "Policy (RL)"
-    )]
-    signal: String,
-
-    /// Discount γ shaping the per-turn returns the GRADIENT uses; the fitness stays undiscounted.
-    #[arg(long, value_name = "GAMMA", default_value_t = DISCOUNT, help_heading = "Policy (RL)")]
-    discount: f32,
-
-    /// TRAIN arm: `argmax` or `softmax` sampling at T from the episode's own seeded generator.
-    #[arg(
-        long,
-        value_name = "RULE",
-        value_parser = ["argmax", "softmax"],
-        default_value = "argmax",
-        help_heading = "Policy (RL)"
-    )]
-    action_rule: String,
-
-    /// EXAM arm, independent of `--action-rule`; shares `--softmax-temperature`.
-    #[arg(
-        long,
-        value_name = "RULE",
-        value_parser = ["argmax", "softmax"],
-        default_value = "argmax",
-        help_heading = "Policy (RL)"
-    )]
-    eval_action_rule: String,
-
-    /// Temperature T for the softmax arm — SHARED by `--action-rule` and `--eval-action-rule`:
-    /// smaller sharpens toward argmax, larger flattens the policy.
-    #[arg(
-        long,
-        value_name = "T",
-        default_value_t = ACTING_TEMPERATURE,
-        help_heading = "Policy (RL)"
-    )]
-    softmax_temperature: f32,
 }
 
 /// The body reads `cli.pop`, `cli.max_steps`, … — the overlay never hides a knob.
@@ -585,7 +585,7 @@ fn main() {
         .set_topology_hidden_dim_stride(cli.hidden_dim_stride)
         .set_topology_dropout_prob(cli.dropout)
         .set_mutation_novelty_draws(cli.mutation_novelty_draws)
-        .set_stop_custom(move |snap: &RaceSnapshot| common::bar_reached(bar, snap))
+        .set_stop_custom(common::stop_bar(bar, cli.engine.stop_not_reached_by))
         .set_topology_input_dim(input_dim)
         .set_topology_output_dim(ACTIONS);
     // The four POOLS (`--feature-split-pool`, `--combine-op-pool`, `--activation-pool`,

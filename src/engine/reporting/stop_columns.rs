@@ -113,25 +113,34 @@ pub(crate) fn mut_cull_column(policy: crate::engine::config::MutationCullPolicy)
 /// so the table says WHICH net the next slot takes and why.
 fn cull_legend(channel: &str, policy: &str, probation: usize) -> String {
     let criterion = match policy {
-        "least_fit" => {
+        "least-fit" => {
             "`V = Fm⁻`: the weakest net leaves. There is no updates term, so a net that trained and \
              stayed weak ranks exactly like a newborn that has never been paid"
         }
-        "least_fit_most_updates" => {
+        "least-fit-most-updates" => {
             "`V = Fm⁻ × (1 − Um⁻)`: the weak net that has ALREADY spent its updates leaves. A weak \
              newborn ranks BELOW it, because the lottery has not paid it yet"
         }
-        "most_tickets" => {
+        "most-tickets" => {
             "`V = T`: the coin's own favourite leaves — the highest ticket chance in the field"
         }
         _ => "no ranking: the victim is a uniform draw, so every cullable net reads `na`",
     };
+    // A `random` arm has no ranking, so it has nothing to point at: the draw happens at the roll's
+    // own clock, and every cullable net prints `na`.
+    let mark = if policy == "random" {
+        ""
+    } else {
+        " · `←` marks the FIRST row this channel takes — this clock's roll if it deals one, \
+         otherwise the next deal's; crossover rolls run before mutation, so the two marks never \
+         name the same net"
+    };
     format!(
         "`V`: the score the `{channel}` channel's cull evicts the HIGHEST of (the VICTIM score — \
          graded clock — so the next slot this channel needs takes that row. {criterion}. Never \
-         confused with `age (C)`, which counts clocks. The policy is `{policy}`; a net inside its \
+         confused with `age (A)`, which counts clocks. The policy is `{policy}`; a net inside its \
          channel probation ({probation} updates) is exempt and cannot be taken, and `na` = not \
-         graded (no reading, born shield, lottery off)"
+         graded (no reading, born shield, lottery off){mark}"
     )
 }
 
@@ -499,16 +508,21 @@ pub(crate) fn stop_legend_rows(ctx: &LegendCtx<'_>) -> Vec<(String, String)> {
         (
             "mark".to_string(),
             format!(
-                "`★` = saved champion (top-{} by `F`), `·` = not saved; inline in the deciding column, and not carried by the CSV",
+                "`★` on the RANK cell = inside the champion slice (top-{}), the nets a cull would spend · `★` on `fit` = saved champion, `·` = not saved; inline in the deciding column, and not carried by the CSV",
                 ctx.k
             ),
         ),
         (
-            "mark b · j · t".to_string(),
+            "mark b · e · r · n".to_string(),
             format!(
-                "`b` = inside its born cull shield (crossover {} / mutation {} updates of `U`): cannot be culled; serving it takes training",
+                "`b` = inside its born cull shield (crossover {} / mutation {} updates of `U`): cannot be culled; serving it takes training · `·` beside it = NOT shielded, cullable now (every row carries one of the two, so the state is never implied) · `e` = ran without a ticket this clock (its shield exempts it) · `r<n>` = recovery retries spent inside single clocks · `n` = no update yet",
                 ctx.crossover_probation, ctx.mutation_probation,
             ),
+        ),
+        (
+            "mark ← · → · ↑↓ · ⏱ · ⚠".to_string(),
+            "`←` = the net this channel's cull takes next (crossover rolls run before mutation, so the two marks never name the same row) · `→` = the net the next ticket draw is most likely to pay · `↑`/`↓` = the window centre's direction, read in the run's own metric direction, so `↑` is always getting better · `⏱` on the card's roll row = the learning pace dealt nothing this clock, so `←` names the NEXT deal's net · `⚠` = a champion-rank cull has happened (see `of them champion-rank`)"
+                .to_string(),
         ),
         // ── the informative band (appended after the last fixed column) ────
         (

@@ -114,6 +114,16 @@ impl CoreEngine {
         self.ranked_live_impl(true)
     }
 
+    /// This net's place in the live ranking RIGHT NOW (`1` = best), `None` when it has no reading
+    /// to be ranked by. Read before a cull removes the net, it answers the one question the
+    /// evolution audit needs: was the victim standing inside `champion_count` when it was taken?
+    pub(crate) fn ranking_rank_of(&self, hash: &str) -> Option<usize> {
+        self.ranked_live()
+            .iter()
+            .position(|(h, _)| h == hash)
+            .map(|i| i + 1)
+    }
+
     /// Every live net, best-first; a net with no measurement yet counts
     /// 0.0 — the parent-selection contract.
     pub(crate) fn ranked_live_all(&self) -> Vec<(String, f32)> {

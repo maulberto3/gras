@@ -13,7 +13,13 @@ use crate::state::write_net_state;
 /// Whether a lineage string names a crossover-born net (`crossover-one-point`,
 /// `crossover-uniform`, …). Founders/immigrants use the mutation probation.
 fn is_crossover_origin(created_from: Option<&str>) -> bool {
-    created_from.is_some_and(|s| s.starts_with("crossover-lowest-fitness"))
+    // EVERY child a crossover attempt births is named `crossover-<op>[:parents=…]`
+    // (`breed::child`), and a mutated descendant keeps that head with a `+mut` tail. The old
+    // prefix here (`crossover-lowest-fitness`) names a CULL REASON, not a child, so every
+    // crossover child fell through to the immigrant arm and served the MUTATION window: with
+    // `mutation_probation_steps = 5` a `cx` row showed the `b` shield for 5 updates that
+    // `crossover_probation_steps` never granted it.
+    created_from.is_some_and(|s| s.starts_with("crossover-"))
 }
 
 /// A score as the roll lines print it: one decimal, `na` when the net had no reading yet.
@@ -230,6 +236,7 @@ impl CoreEngine {
                 None,
                 None,
                 None,
+                None,
             );
             return Ok(RollOutcome::spent(format!(
                 "child {} duplicates a live topology → discarded",
@@ -272,6 +279,10 @@ impl CoreEngine {
             let victim_fitness = victim_for_log
                 .as_deref()
                 .and_then(|v| self.smoothed_fitness_of(v));
+            // Same read, same reason: the row records the PLACE the victim held when it was taken.
+            let victim_rank = victim_for_log
+                .as_deref()
+                .and_then(|v| self.ranking_rank_of(v));
             self.record_attempt(
                 clock,
                 "crossover-lowest-fitness",
@@ -285,6 +296,7 @@ impl CoreEngine {
                 victim_net_seed,
                 None,
                 victim_fitness,
+                victim_rank,
             );
             // The population the victim was the worst OF — read before the cull,
             // because `cull_net` shrinks
@@ -339,6 +351,11 @@ impl CoreEngine {
         gate: Option<(f32, usize)>,
         // The culled net's score AT CULL TIME (`smoothed_fitness_of` — the risk-adjusted number the ranking reads, the same one `final-field.csv` prints), `None` when it had no…
         victim_fitness: Option<f32>,
+        // The victim's PLACE in the live ranking at cull time (`1` = best), `None` when it had no
+        // reading to be ranked by. Both callers read it before the cull, because `cull_net` drops
+        // the net from every map the ranking walks. `<= champion_count` is a champion-rank cull:
+        // the same test `cull_net` tallies, recorded per row so the count can be audited net by net.
+        victim_rank: Option<usize>,
     ) {
         if !self.config.run.csv_export {
             return;
@@ -371,6 +388,12 @@ impl CoreEngine {
         row.push_str(&format!(
             ",{}",
             victim_fitness.map(|v| v.to_string()).unwrap_or_default()
+        ));
+        // The victim's ranking place, appended after `victim_fitness` for the same reason: every
+        // existing column keeps its position.
+        row.push_str(&format!(
+            ",{}",
+            victim_rank.map(|r| r.to_string()).unwrap_or_default()
         ));
         row.push('\n');
         self.attempts_csv_buffer.push_str(&row);
@@ -416,6 +439,9 @@ impl CoreEngine {
         // Identity and score are read BEFORE the cull: `cull_net` drops the net from every live map (its rolling window included), so both are gone afterwards — which is why…
         let victim_net_seed = self.state.net(&victim).map(|s| s.net_seed);
         let victim_fitness = self.smoothed_fitness_of(&victim);
+        // Its place in the ranking goes with the two above, for the same reason: after the cull the
+        // net is gone from the maps the ranking walks, so the row would record a blank place.
+        let victim_rank = self.ranking_rank_of(&victim);
         // The population the victim was the worst OF — read before the cull shrinks it, exactly as
         // the crossover line does, so both channels price their eviction the same way.
         let live_before = self.state.live_count();
@@ -466,6 +492,7 @@ impl CoreEngine {
             // (or of the most novel refusal, once the cap is spent) and its candidate count.
             draw.delta.map(|d| (d, draw.draws)),
             victim_fitness,
+            victim_rank,
         );
         self.insert_child(child, clock, "mutation");
         Ok(Some(detail))
@@ -493,6 +520,20 @@ impl CoreEngine {
             r if r.starts_with("crossover") => self.accounting.culls_crossover += 1,
             "immigrant-slot" => self.accounting.culls_immigrant += 1,
             _ => {}
+        }
+        // CHAMPION-RANK culls, counted HERE because this is the one funnel every cull passes
+        // through: a victim whose place in the live ranking is inside `champion_count` would have
+        // been saved as a champion had the run stopped on that clock. Read before `state.remove`.
+        if self
+            .ranking_rank_of(hash)
+            .is_some_and(|rank| rank <= self.config.population.champion_count.max(1))
+        {
+            self.accounting.champion_culls += 1;
+            match reason {
+                r if r.starts_with("crossover") => self.accounting.champion_culls_crossover += 1,
+                "immigrant-slot" => self.accounting.champion_culls_immigrant += 1,
+                _ => {}
+            }
         }
         if let Some(mut state) = self.state.net(hash).cloned() {
             state.is_alive = false;
@@ -523,12 +564,124 @@ impl CoreEngine {
 
     /// The rolls this clock offers on `kind`: `round(share · pop)`, the SAME count every clock. A
     /// share of `0.0` switches the channel off.
+    ///
+    /// Under a LEARNING PACE (`evolve_every_updates > 0`) this reads the budget the clock actually
+    /// dealt ([`Self::deal_rolls`]), so the rollup, the stop card and the `←` cull marks price the
+    /// same rolls the loop ran.
     pub(crate) fn rolls_at(&self, kind: RollKind) -> usize {
+        if let Some((cross, mutate)) = self.clock_rolls {
+            return match kind {
+                RollKind::Crossover => cross,
+                RollKind::Mutation => mutate,
+            };
+        }
         let share = match kind {
             RollKind::Crossover => self.config.evolution.crossover_share,
             RollKind::Mutation => self.config.evolution.mutation_share,
         };
         share_rolls(share, self.state.live_count())
+    }
+
+    /// The unit the turnover cells are priced in: `% of pop per 5 updates` under a learning pace,
+    /// `% of pop per clock` without one. One string, so the manifest and the log cannot disagree.
+    pub(crate) fn pace_unit_cell(&self) -> String {
+        match self.config.evolution.evolve_every_updates {
+            0 => "% of pop per clock".to_string(),
+            d => format!("% of pop per {d} updates"),
+        }
+    }
+
+    /// The rolls a channel's `←` mark stands for: the count this clock DEALS, or `1` when the
+    /// channel is on but a learning pace dealt nothing — the mark names the net the next deal
+    /// takes, so a quiet clock still shows where the axe is aimed.
+    pub(crate) fn marked_rolls(&self, kind: RollKind) -> usize {
+        let share = match kind {
+            RollKind::Crossover => self.config.evolution.crossover_share,
+            RollKind::Mutation => self.config.evolution.mutation_share,
+        };
+        if !share.is_finite() || share <= 0.0 {
+            return 0;
+        }
+        self.rolls_at(kind).max(1)
+    }
+
+    /// The MEDIAN `U` over the live field — how much learning the population has actually had, the
+    /// quantity a learning pace is denominated in (not the clock).
+    pub(crate) fn median_updates(&self) -> f32 {
+        let mut updates: Vec<f32> = self
+            .state
+            .live_hashes()
+            .iter()
+            .filter_map(|h| self.state.net(h).map(|s| s.step as f32))
+            .collect();
+        if updates.is_empty() {
+            return 0.0;
+        }
+        updates.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mid = updates.len() / 2;
+        if updates.len().is_multiple_of(2) {
+            (updates[mid - 1] + updates[mid]) / 2.0
+        } else {
+            updates[mid]
+        }
+    }
+
+    /// Deal this clock's rolls, and record them for the reporting layer.
+    ///
+    /// Clock-paced (`evolve_every_updates == 0`): `round(share · pop)` per channel, unchanged.
+    ///
+    /// Learning-paced: each channel earns `share · pop · Δmedian_U / d` rolls, where `Δmedian_U`
+    /// is the learning the FIELD did since the last deal. The fraction is carried, so a slow
+    /// trainer accrues credit instead of losing it to rounding, and `evolve_max_wait` deals the
+    /// clock-paced count anyway once that many clocks pass with nothing dealt — a field that has
+    /// stopped learning cannot freeze evolution, it just stops paying for it.
+    pub(crate) fn deal_rolls(&mut self, clock: usize) -> (usize, usize) {
+        let cross_share = self.config.evolution.crossover_share;
+        let mut_share = self.config.evolution.mutation_share;
+        let pop = self.state.live_count();
+        let d = self.config.evolution.evolve_every_updates;
+        if d == 0 {
+            self.clock_rolls = None;
+            return (share_rolls(cross_share, pop), share_rolls(mut_share, pop));
+        }
+
+        let median = self.median_updates();
+        let learned = (median - self.pace_last_deal_u).max(0.0);
+        let earned = learned / d as f32;
+        let deal = |share: f32, carry: &mut f32| -> usize {
+            if !share.is_finite() || share <= 0.0 || pop == 0 {
+                *carry = 0.0;
+                return 0;
+            }
+            let per_unit = share.clamp(0.0, 1.0) * pop as f32;
+            *carry += per_unit * earned;
+            let rolls = carry.floor();
+            *carry -= rolls;
+            rolls as usize
+        };
+        let mut cross = deal(cross_share, &mut self.pace_carry_cross);
+        let mut mutate = deal(mut_share, &mut self.pace_carry_mut);
+
+        // The escape: nothing dealt for `max_wait` clocks ⇒ the classic count, so a stalled
+        // trainer degrades to clock-paced evolution instead of switching it off.
+        let max_wait = self.config.evolution.evolve_max_wait;
+        if max_wait > 0 && clock.saturating_sub(self.pace_last_deal_clock) >= max_wait {
+            if cross == 0 && cross_share > 0.0 {
+                cross = share_rolls(cross_share, pop);
+            }
+            if mutate == 0 && mut_share > 0.0 {
+                mutate = share_rolls(mut_share, pop);
+            }
+            self.pace_carry_cross = 0.0;
+            self.pace_carry_mut = 0.0;
+        }
+
+        if cross > 0 || mutate > 0 {
+            self.pace_last_deal_u = median;
+            self.pace_last_deal_clock = clock;
+        }
+        self.clock_rolls = Some((cross, mutate));
+        (cross, mutate)
     }
 
     /// Whether this clock may EVOLVE at all: the run's INIT PROBATION has passed (`clock >= init_probation_steps`) AND somebody is cull-eligible.

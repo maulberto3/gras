@@ -26,6 +26,22 @@ impl RaceConfigBuilder {
         self
     }
 
+    /// LEARNING PACE: read both shares as "per this many UPDATES a net gains" instead of "per
+    /// clock". Every `d` updates the median net gains pays one share's worth of rolls (at least
+    /// the `round(share · pop)` count), with the fraction carried, so evolution cannot outrun a
+    /// slow trainer. `0` = clock-paced (the classic arithmetic, default).
+    pub fn set_evolution_every_updates(mut self, updates: usize) -> Self {
+        self.cfg.evolution.evolve_every_updates = updates;
+        self
+    }
+
+    /// The pace's escape (see [`Self::set_evolution_every_updates`]): deal the clock-paced count
+    /// after this many clocks with no deal. `0` = no escape.
+    pub fn set_evolution_max_wait(mut self, clocks: usize) -> Self {
+        self.cfg.evolution.evolve_max_wait = clocks;
+        self
+    }
+
     /// Crossover replacement policy (crossover-only).
     pub fn set_crossover_cull_policy(mut self, policy: CrossCullPolicy) -> Self {
         self.cfg.evolution.crossover_cull_policy = policy;
@@ -40,7 +56,7 @@ impl RaceConfigBuilder {
     }
 
     /// Crossover operator pool, drawn uniformly per attempt; empty (default) ⇒ all three.
-    /// `"one_point_tail"` is the whole-tail splice that may change the child's node count.
+    /// `"one-point-tail"` is the whole-tail splice that may change the child's node count.
     /// Takes owned or borrowed strings.
     pub fn set_crossover_ops_pool<I, S>(mut self, ops: I) -> Self
     where

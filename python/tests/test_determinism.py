@@ -148,13 +148,13 @@ def check_engine_knobs() -> None:
     # The crate's default ranking family is the weighted MEDIAN (smoothing.rs:
     # `DEFAULT_MEAN_TYPE`), not the older plain-window mean.
     assert cfg.mean_type == "median", cfg
-    # The shipped pair: evict the weak net that has ALREADY spent its updates
-    # (`least_fit_most_updates`, the crate's `#[default]` on both channels) and
-    # breed by `roulette` — not the older ticket/tournament scheme these checks
-    # used to name.
+    # The shipped pair, split by channel: crossover evicts the weak net that has
+    # ALREADY spent its updates (`least-fit-most-updates`), mutation evicts the
+    # strict minimum (`least-fit`) because an immigrant replaces a random draw
+    # rather than a descendant. Values are HYPHENATED, like every flag.
     assert (cfg.crossover_cull_policy, cfg.mutation_cull_policy) == (
-        "least_fit_most_updates",
-        "least_fit_most_updates",
+        "least-fit-most-updates",
+        "least-fit",
     ), cfg
     assert cfg.crossover_selection == "roulette", cfg
     assert cfg.activation_pool == [] and cfg.feature_split is None, cfg
@@ -206,7 +206,9 @@ def check_engine_knobs() -> None:
         # Evolution knobs, under `config`.
         assert sub["mean_type"] == "median", sub
         assert sub["crossover_cull_policy"] == "random", sub
-        assert sub["mutation_cull_policy"] == "least_fit", sub
+        # The constructor accepted the pre-2.5 underscore alias above and the
+        # header records today's hyphenated spelling.
+        assert sub["mutation_cull_policy"] == "least-fit", sub
         assert sub["crossover_selection"].startswith("tournament"), sub
         assert sub["crossover_ops_pool"] == ["uniform"], sub
         # Durability + probation, also under `config`.

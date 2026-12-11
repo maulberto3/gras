@@ -212,6 +212,52 @@ struct Cli {
     )]
     eval_batch_size: usize,
 
+    /// What the race RANKS on: `accuracy` (next-token top-1, maximized — the default),
+    /// `soft` (mean probability of the gold token, maximized — same 0–1 scale, but
+    /// continuous, so nets that agree on the hit count no longer tie) or `loss`
+    /// (`next_token_nll`, minimized). The other numbers are still reported in the
+    /// final table's `loss (L)` column.
+    #[arg(
+        long,
+        value_name = "KIND",
+        value_parser = ["accuracy", "soft", "loss"],
+        default_value = "accuracy",
+        help_heading = "Train"
+    )]
+    fitness: String,
+
+    /// Exponent of the inverse-frequency (STRATIFIED) token weight on the TRAINING
+    /// loss: `0` = plain `next_token_nll` (the default), `0.5` = gentle correction,
+    /// `1` = full inverse frequency (mean-normalised, capped at 10×). Ranking is
+    /// unchanged — only the gradient a rare character pays changes.
+    #[arg(
+        long,
+        value_name = "ALPHA",
+        default_value_t = 0.0,
+        help_heading = "Train"
+    )]
+    loss_balance: f32,
+
+    /// Named LR schedule over the run: `constant` (default), `step_decay`,
+    /// `exponential`, `multistep`, `cosine`, `onecycle`, `cyclic`, `warmup`.
+    /// Bare names take the crate defaults; the parameterised form is accepted too
+    /// (`cosine(0.1)`, `step_decay(10,0.5)`, `warmup(50)`).
+    #[arg(
+        long,
+        value_name = "NAME",
+        default_value = "constant",
+        help_heading = "Train"
+    )]
+    lr_schedule: String,
+
+    /// Trainer flags (optimizer choice).
+    #[command(flatten)]
+    train: common::TrainerArgs,
+
+    /// The shared engine flags (pop, resume, run dir, precision, …).
+    #[command(flatten)]
+    engine: common::EngineArgs,
+
     /// Hidden nodes per net: the lower sampling bound.
     #[arg(
         long,
@@ -318,52 +364,6 @@ struct Cli {
         help_heading = "Search space"
     )]
     mutation_novelty_draws: usize,
-
-    /// What the race RANKS on: `accuracy` (next-token top-1, maximized — the default),
-    /// `soft` (mean probability of the gold token, maximized — same 0–1 scale, but
-    /// continuous, so nets that agree on the hit count no longer tie) or `loss`
-    /// (`next_token_nll`, minimized). The other numbers are still reported in the
-    /// final table's `loss (L)` column.
-    #[arg(
-        long,
-        value_name = "KIND",
-        value_parser = ["accuracy", "soft", "loss"],
-        default_value = "accuracy",
-        help_heading = "Train"
-    )]
-    fitness: String,
-
-    /// Exponent of the inverse-frequency (STRATIFIED) token weight on the TRAINING
-    /// loss: `0` = plain `next_token_nll` (the default), `0.5` = gentle correction,
-    /// `1` = full inverse frequency (mean-normalised, capped at 10×). Ranking is
-    /// unchanged — only the gradient a rare character pays changes.
-    #[arg(
-        long,
-        value_name = "ALPHA",
-        default_value_t = 0.0,
-        help_heading = "Train"
-    )]
-    loss_balance: f32,
-
-    /// Named LR schedule over the run: `constant` (default), `step_decay`,
-    /// `exponential`, `multistep`, `cosine`, `onecycle`, `cyclic`, `warmup`.
-    /// Bare names take the crate defaults; the parameterised form is accepted too
-    /// (`cosine(0.1)`, `step_decay(10,0.5)`, `warmup(50)`).
-    #[arg(
-        long,
-        value_name = "NAME",
-        default_value = "constant",
-        help_heading = "Train"
-    )]
-    lr_schedule: String,
-
-    /// Trainer flags (optimizer choice).
-    #[command(flatten)]
-    train: common::TrainerArgs,
-
-    /// The shared engine flags (pop, resume, run dir, precision, …).
-    #[command(flatten)]
-    engine: common::EngineArgs,
 
     /// Characters the champion writes after the race (one at a time).
     /// eli5: `0` turns the card off; anything else is appended to `--prompt` and
@@ -604,7 +604,7 @@ fn main() {
         // transformer; `linear` restores the historical dense baseline.
         .set_topology_body_pool(&cli.body_pool)
         .set_topology_heads_pool(cli.heads_pool.iter().copied())
-        .set_stop_custom(move |snap: &RaceSnapshot| common::bar_reached(bar, snap));
+        .set_stop_custom(common::stop_bar(bar, cli.engine.stop_not_reached_by));
     // eli5: the embedding is a front-end, not a hidden body — it is turned on by
     // its own knob, and `input_dim` above is already the vocabulary it indexes.
     let builder = if embedding {

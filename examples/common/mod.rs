@@ -4,10 +4,17 @@
 //! parent selection, the engine-knob chain). Flags whose default or meaning differ
 //! per example stay inline there.
 //!
-//! Flags are grouped with `help_heading` in the order a run goes through them:
-//! what the run IS → who gets paid → who leaves → how reads are ranked → how
-//! children are made → what a newborn may be → what lands on disk. The examples
-//! reuse the same heading strings, so their own flags land in those sections.
+//! Flags are grouped with `help_heading` in ONE order, and the examples reuse the
+//! same heading strings so their own flags land in those sections:
+//!
+//! `Run` → `Data` → `Stop` → `Challenge` → `Model` → `Policy` → `Train` →
+//! `Tickets (lottery)` → `Culling & pace` → `Ranking` → `Crossover` → `Mutation` →
+//! `Search space` → `Elites & artifacts` → `Inference`.
+//!
+//! A channel's knobs sit with the channel: `Crossover` holds its turnover, victim
+//! policy, shield, parent draw and operator pool; `Mutation` holds the same for the
+//! immigrant channel. `Culling & pace` is run-level only — when evolution opens,
+//! how a fall is recovered, and the pace rolls are dealt at.
 
 use std::path::PathBuf;
 
@@ -20,11 +27,12 @@ use gras::engine::config::{
 use gras::prelude::{Direction, RaceSnapshot};
 
 /// Live nets in the race (default; `--pop` overrides).
-pub const POP: usize = 20;
+pub const POP: usize = 50;
 
-/// Default step budget (`--max-steps`): 500 clocks — a long race, ended early by the examples'
-/// own bar stop and no-change stop long before the budget on a run that converges.
-pub const RACE_STEPS: usize = 500;
+/// Default step budget (`--max-steps`): 50 clocks. Short on purpose — every example ships a STOP
+/// that ends the race when its bar is crossed, and one that ends it when the bar is NOT crossed by
+/// a deadline, so the budget is the backstop, not the plan.
+pub const RACE_STEPS: usize = 50;
 
 /// Crossover turnover: the share of the live field replaced per clock, dealt as `round(share × pop)` rolls.
 pub const CROSSOVER_TURNOVER: f32 = 0.025;
@@ -77,6 +85,12 @@ pub struct EngineArgs {
     /// Stop after this many steps; on `--resume` it EXTENDS the recorded budget.
     #[arg(long, value_name = "N", default_value_t = RACE_STEPS, help_heading = "Run")]
     pub max_steps: usize,
+
+    /// Deadline stop: end the race at this clock if the example's own bar has NOT been crossed by
+    /// then, so a run that cannot clear its threshold says so instead of burning `--max-steps`.
+    /// `0` = off (the race then ends on the bar, the no-change stop, or the budget).
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Stop")]
+    pub stop_not_reached_by: usize,
 
     /// Where a NEW run writes [default: `results/<timestamp>`]. Output only —
     /// continuing an existing run is `--resume`.
@@ -157,58 +171,25 @@ pub struct EngineArgs {
     )]
     pub learn_only: bool,
 
-    // ── Culling, shields and recovery ────────────────────────────────────────
-    /// Crossover victim: `least_fit_most_updates` (default — weakest net that has already spent its updates), `least_fit`, `most_tickets` (the coin's favourite) or `random`.
-    #[arg(
-        long,
-        value_name = "POLICY",
-        default_value_t = CrossCullPolicy::default(),
-        help_heading = "Culling & probation"
-    )]
-    pub crossover_cull_policy: CrossCullPolicy,
-
-    /// Mutation/immigrant victim: the same four arms, same default (`least_fit_most_updates`) as the crossover channel.
-    #[arg(
-        long,
-        value_name = "POLICY",
-        default_value_t = MutationCullPolicy::default(),
-        help_heading = "Culling & probation"
-    )]
-    pub mutation_cull_policy: MutationCullPolicy,
-
+    // ── Culling shields, recovery and the pace the rolls are dealt at ────────
+    // The two cull POLICIES and their shields live with their channel ("Crossover" /
+    // "Mutation") so one channel's knobs are in one place; what is left here is run-level:
+    // when evolution opens, how a fall is recovered, and how often rolls are dealt.
     /// Opening clocks with NO culls, no births and no recovery streak: evolution starts at clock N.
     #[arg(
         long,
         value_name = "N",
         default_value_t = 0,
-        help_heading = "Culling & probation"
+        help_heading = "Culling & pace"
     )]
     pub init_probation: usize,
-
-    /// Mutation probation: cull immunity for an immigrant's first N updates (`U`, not clocks).
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = 0,
-        help_heading = "Culling & probation"
-    )]
-    pub mutation_probation: usize,
-
-    /// Crossover probation: the same shield for a crossover child's first N updates.
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = 0,
-        help_heading = "Culling & probation"
-    )]
-    pub crossover_probation: usize,
 
     /// Recovery updates: extra real updates inside one clock after a worse reading (`0` = off).
     #[arg(
         long,
         value_name = "N",
         default_value_t = 0,
-        help_heading = "Culling & probation"
+        help_heading = "Culling & pace"
     )]
     pub recovery_retries: usize,
 
@@ -217,7 +198,7 @@ pub struct EngineArgs {
         long,
         value_name = "F",
         default_value_t = 0.0,
-        help_heading = "Culling & probation"
+        help_heading = "Culling & pace"
     )]
     pub recovery_tol: f32,
 
@@ -228,9 +209,31 @@ pub struct EngineArgs {
         num_args = 0..=1,
         default_missing_value = "true",
         default_value_t = true,
-        help_heading = "Culling & probation"
+        help_heading = "Culling & pace"
     )]
     pub recovery_same_seed: bool,
+
+    /// LEARNING PACE: deal the two turnovers per this many UPDATES a net gains, not per clock. The
+    /// median net must gain `N` updates before the field's share of rolls is dealt, and the
+    /// fraction carries, so evolution cannot outrun a slow trainer (one long NLP step per clock).
+    /// `0` = clock-paced: `round(share x pop)` rolls every clock.
+    #[arg(
+        long,
+        value_name = "UPDATES",
+        default_value_t = 5,
+        help_heading = "Culling & pace"
+    )]
+    pub evolve_every_updates: usize,
+
+    /// The pace's escape: after this many clocks with nothing dealt, deal the clock-paced count
+    /// anyway, so a field that has stopped learning cannot freeze evolution. `0` = no escape.
+    #[arg(
+        long,
+        value_name = "CLOCKS",
+        default_value_t = 8,
+        help_heading = "Culling & pace"
+    )]
+    pub evolve_max_wait: usize,
 
     // ── Ranking ──────────────────────────────────────────────────────────────
     /// Window stats scoped to the CURRENT weights: n counts only readings since the last real update.
@@ -253,7 +256,7 @@ pub struct EngineArgs {
     )]
     pub smoothing_window: usize,
 
-    /// Averaging family: `arithmetic`, `signed_log` (spike-damped) or `median` — where no single reading moves it.
+    /// Averaging family: `arithmetic`, `signed-log` (spike-damped) or `median` — where no single reading moves it.
     #[arg(
         long,
         value_name = "FAMILY",
@@ -304,8 +307,8 @@ pub struct EngineArgs {
     )]
     pub crossover_fitter_base: bool,
 
-    /// Crossover operator pool, drawn per attempt: `one_point`, `uniform` (both keep the node
-    /// count) and `one_point_tail` (whole-tail splice, redistributes sizes); empty = all three.
+    /// Crossover operator pool, drawn per attempt: `one-point`, `uniform` (both keep the node
+    /// count) and `one-point-tail` (whole-tail splice, redistributes sizes); empty = all three.
     #[arg(
         long,
         value_name = "LIST",
@@ -313,6 +316,27 @@ pub struct EngineArgs {
         help_heading = "Crossover"
     )]
     pub crossover_ops_pool: Vec<String>,
+
+    /// Crossover victim: `least-fit-most-updates` (default — the weakest net that has ALREADY
+    /// spent its updates), `least-fit`, `most-tickets` (the coin's favourite) or `random`.
+    #[arg(
+        long,
+        value_name = "POLICY",
+        default_value_t = CrossCullPolicy::default(),
+        help_heading = "Crossover"
+    )]
+    pub crossover_cull_policy: CrossCullPolicy,
+
+    /// Crossover probation: cull immunity for a crossover child's first N updates (`U`, not
+    /// clocks). A `least-fit` mutation cull reads the strict minimum, so keep this above `0`
+    /// unless you want a newborn crossover child to be a legal immigrant victim.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 0,
+        help_heading = "Crossover"
+    )]
+    pub crossover_probation: usize,
 
     // ── Mutation ─────────────────────────────────────────────────────────────
     /// Mutation turnover: the mutation channel's own share, same contract as `--crossover-turnover`.
@@ -323,6 +347,22 @@ pub struct EngineArgs {
         help_heading = "Mutation"
     )]
     pub mutation_turnover: f32,
+
+    /// Mutation/immigrant victim: the same four arms as the crossover channel, but the default is
+    /// `least-fit` — an immigrant replaces a random draw rather than a descendant, so the strict
+    /// minimum goes and a leader is never the victim.
+    #[arg(
+        long,
+        value_name = "POLICY",
+        default_value_t = MutationCullPolicy::default(),
+        help_heading = "Mutation"
+    )]
+    pub mutation_cull_policy: MutationCullPolicy,
+
+    /// Mutation probation: cull immunity for an immigrant's (or founder's) first N updates
+    /// (`U`, not clocks).
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Mutation")]
+    pub mutation_probation: usize,
 
     /// Mutation novelty floor Δ: a new immigrant must sit this far (Jaccard) from the nearest blueprint; `0` = off.
     #[arg(
@@ -589,6 +629,16 @@ pub fn bar_reached(bar: f32, snap: &RaceSnapshot) -> bool {
     !snap.direction.is_better(bar, snap.best_smoothed_fitness)
 }
 
+/// The stop every example wires: END the race the clock the bar is CROSSED, or — when a deadline is
+/// set — the clock it passes WITHOUT being crossed.
+///
+/// One closure because the engine has a single custom-stop slot: "we made it" and "we are not going
+/// to" are two arms of the same predicate, and a run that can never clear its bar should say so at
+/// the deadline instead of burning the whole `--max-steps` budget.
+pub fn stop_bar(bar: f32, not_reached_by: usize) -> impl Fn(&RaceSnapshot) -> bool {
+    move |snap| bar_reached(bar, snap) || (not_reached_by > 0 && snap.step >= not_reached_by)
+}
+
 /// The plateau target that is ALWAYS reached in `direction` — the no-change stop's "no bar".
 ///
 /// `Plateau` only arms once the best score is at least as good as its target, so parking the
@@ -653,6 +703,9 @@ pub fn engine_config(
         .set_mutation_cull_policy(engine.mutation_cull_policy)
         .set_mutation_novelty_min(engine.mutation_novelty_min)
         .set_mutation_probation_steps(engine.mutation_probation)
+        // PACE — the shares are read per UPDATES the field gained, not per clock.
+        .set_evolution_every_updates(engine.evolve_every_updates)
+        .set_evolution_max_wait(engine.evolve_max_wait)
         // TOPOLOGY — the search space; the node-count bounds are the example's own (they sit
         // beside their upper bound in its `Cli`), the widths and pools are shared.
         .set_topology_hidden_dim_range(engine.hidden_dim_min, engine.hidden_dim_max)

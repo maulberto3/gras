@@ -44,6 +44,10 @@ pub const DEFAULT_POP_SIZE: usize = 10;
 /// Default turnover per channel: the share of the live population replaced per clock.
 pub const DEFAULT_CROSSOVER_SHARE: f32 = 0.05;
 pub const DEFAULT_MUTATION_SHARE: f32 = 0.02;
+/// Learning pace OFF: the shares are dealt every clock, the pre-knob arithmetic.
+pub const DEFAULT_EVOLVE_EVERY_UPDATES: usize = 0;
+/// Clocks without a deal before the pace deals the clock-paced count anyway.
+pub const DEFAULT_EVOLVE_MAX_WAIT: usize = 8;
 
 /// Default champion set: the reference's `pop / 10`, read at the conservative default population
 /// 10 — one saved net.
@@ -147,11 +151,21 @@ pub struct EvolutionConfig {
     pub crossover_share: f32,
     /// MUTATION turnover — the mutation channel's own knob — as a share of the live population per clock. `0.0` switches the channel off.
     pub mutation_share: f32,
+    /// LEARNING PACE (`set_evolution_every_updates`): read the shares as "per this many UPDATES a
+    /// net gains", not "per clock". `d` accrues one share's worth of rolls per `d` updates the
+    /// median net gains, with the fraction carried between clocks, so a slow trainer (one long
+    /// NLP step per clock) is not turned over faster than it learns. `0` = clock-paced, the
+    /// classic `round(share · pop)` every clock, bit for bit.
+    pub evolve_every_updates: usize,
+    /// The pace's escape hatch: after this many clocks without a deal, deal the clock-paced count
+    /// anyway, so a field that has stopped learning cannot freeze evolution forever. `0` = no
+    /// escape (only meaningful when `evolve_every_updates > 0`).
+    pub evolve_max_wait: usize,
     /// Who a surviving crossover child evicts (crossover-only; immigrants follow `mutation_cull_policy`).
     pub crossover_cull_policy: CrossCullPolicy,
     /// Who a firing mutation roll evicts (mutation-only; crossover children follow `crossover_cull_policy`).
     pub mutation_cull_policy: MutationCullPolicy,
-    /// Crossover operator pool (`"one_point"` | `"uniform"` | `"one_point_tail"`), drawn uniformly per attempt. Empty ⇒ all three.
+    /// Crossover operator pool (`"one-point"` | `"uniform"` | `"one-point-tail"`), drawn uniformly per attempt. Empty ⇒ all three. The pre-2.5 underscore spellings still parse.
     pub crossover_ops_pool: Vec<String>,
     /// How a crossover attempt draws its parents: [`SelectionMethod::Roulette`] (default), a `Tournament { k }`, or [`SelectionMethod::Elite`].
     pub crossover_selection: SelectionMethod,
@@ -167,6 +181,8 @@ impl Default for EvolutionConfig {
     fn default() -> Self {
         Self {
             crossover_share: DEFAULT_CROSSOVER_SHARE,
+            evolve_every_updates: DEFAULT_EVOLVE_EVERY_UPDATES,
+            evolve_max_wait: DEFAULT_EVOLVE_MAX_WAIT,
             mutation_share: DEFAULT_MUTATION_SHARE,
             crossover_cull_policy: CrossCullPolicy::default(),
             mutation_cull_policy: MutationCullPolicy::default(),
