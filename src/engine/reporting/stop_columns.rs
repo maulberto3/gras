@@ -113,16 +113,22 @@ pub(crate) fn mut_cull_column(policy: crate::engine::config::MutationCullPolicy)
 /// so the table says WHICH net the next slot takes and why.
 fn cull_legend(channel: &str, policy: &str, probation: usize) -> String {
     let criterion = match policy {
+        // Every criterion carries the same worked example, one decimal in and two out, so the
+        // number in the cell can be redone in your head with the row's own two places.
         "least-fit" => {
             "`V = Fm⁻`: the weakest net leaves. There is no updates term, so a net that trained and \
-             stayed weak ranks exactly like a newborn that has never been paid"
+             stayed weak ranks exactly like a newborn that has never been paid (one decimal: \
+             `V = 0.90` = a net holding the field's worst place)"
         }
         "least-fit-most-updates" => {
             "`V = Fm⁻ × (1 − Um⁻)`: the weak net that has ALREADY spent its updates leaves. A weak \
-             newborn ranks BELOW it, because the lottery has not paid it yet"
+             newborn ranks BELOW it, because the lottery has not paid it yet (one decimal: \
+             `0.7 × 0.8 ≈ 0.56` = a bad place times a spent budget; the products are the row's own \
+             `Fm⁻` and `1 − Um⁻`, rounded)"
         }
         "most-tickets" => {
-            "`V = T`: the coin's own favourite leaves — the highest ticket chance in the field"
+            "`V = T`: the coin's own favourite leaves — the highest ticket chance in the field (one \
+             decimal: `0.3 + 0.5 × 0.4 ≈ 0.50` = the band's floor plus its span times the place)"
         }
         _ => "no ranking: the victim is a uniform draw, so every cullable net reads `na`",
     };
@@ -332,7 +338,7 @@ pub(crate) fn stop_legend_rows(ctx: &LegendCtx<'_>) -> Vec<(String, String)> {
     };
     let ticket = match ctx.lottery.as_ref() {
         Some(_) => format!(
-            "`T`: the chance the coin gave this net on the last dealt clock (clock {}), paid inside the band — it trains iff `d < T`, `d` uniform on [0,1). `na` when it was not graded (born shield, no reading, lottery off)",
+            "`T`: the chance the coin gave this net on the last dealt clock (clock {}), paid inside the band — it trains iff `d < T`, `d` uniform on [0,1). One decimal, so the cell can be redone by hand: `T = 0.3 + 0.5 × 0.4 ≈ 0.50` is the band's floor, its span, and the place (`Fm` as the header names it); an armed `Um` leg adds one multiplicand, `0.3 + 0.5 × 0.4 × 0.3 ≈ 0.36`. The band's exact ends are in the `F field · band` row, so a hand-redo can land about 0.05 off. `na` when it was not graded (born shield, no reading, lottery off)",
             ctx.dealt_clock
         ),
         None => "`na` on every row: no lottery field was graded at the last clock".to_string(),
