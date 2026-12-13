@@ -222,14 +222,15 @@ impl CoreEngine {
     /// Mutation victim last resorts: worst by smoothed fitness, else first live
     /// hash. `None` only when the population is empty.
     fn mutation_victim_fallback(&self) -> Option<String> {
-        let off_probation = |h: &str| !self.on_probation(h);
+        let top = self.top_ranked_net();
+        let cullable = |h: &str| !self.cull_shielded(h, top.as_deref());
         let live = self.state.live_hashes();
-        // The worst net that has ALSO served its channel probation; no "first live"
-        // fallback — when nobody qualifies the caller SKIPS the roll.
+        // The worst net that has ALSO served its channel probation and is not the rank-1
+        // champion; no "first live" fallback — when nobody qualifies the caller SKIPS the roll.
         self.worst_nets_by_smoothed_fitness(live.len())
             .ok()?
             .into_iter()
-            .find(|h| off_probation(h))
+            .find(|h| cullable(h))
     }
 
     /// Uniformly random **cullable** live net (the `Random` arm of both policies):
@@ -237,11 +238,12 @@ impl CoreEngine {
     fn select_random_victim_at(&self, clock: usize, salt: usize) -> TensorResult<Option<String>> {
         // `clock` here is the SALTED seed input only: the shield is read off the net's own `U`,
         // so no clock has to be looked up for it.
+        let top = self.top_ranked_net();
         let hashes: Vec<String> = self
             .state
             .live_hashes()
             .into_iter()
-            .filter(|h| !self.on_probation(h))
+            .filter(|h| !self.cull_shielded(h, top.as_deref()))
             .collect();
         if hashes.is_empty() {
             return Ok(None);
@@ -268,8 +270,12 @@ impl CoreEngine {
             return self.select_least_fit_victim();
         };
         // THE HIGHEST TICKET CHANCE GOES: the victim is the net the coin is about to pay the most, read off the SAME `p = p_min + (p_max − p_min) × f` the step draws against.
+        let top = self.top_ranked_net();
         let mut worst: Option<(String, f32)> = None;
         for h in self.state.live_hashes() {
+            if self.cull_shielded(&h, top.as_deref()) {
+                continue;
+            }
             let merit = self.merit(&h);
             // `None` = not graded (born shield, no reading, flat field): such a net has no
             // ticket chance to rank, so it is not a victim either.
@@ -298,8 +304,12 @@ impl CoreEngine {
         let Some(frame) = self.lottery_frame() else {
             return self.select_least_fit_victim();
         };
+        let top = self.top_ranked_net();
         let mut worst: Option<(String, f32)> = None;
         for h in self.state.live_hashes() {
+            if self.cull_shielded(&h, top.as_deref()) {
+                continue;
+            }
             let merit = self.merit(&h);
             // `None` = not graded, exactly the coin's own gates — so a net the lottery refuses to
             // grade is never a victim of this arm either.
@@ -323,12 +333,14 @@ impl CoreEngine {
     }
 
     /// The crossover Worst-policy victim: the worst net that has served its
-    /// crossover probation. `None` when nobody is cullable (shield is HARD).
+    /// crossover probation and is not the rank-1 champion. `None` when nobody is
+    /// cullable (both shields are HARD).
     pub(crate) fn select_least_fit_victim(&self) -> TensorResult<Option<String>> {
+        let top = self.top_ranked_net();
         Ok(self
             .worst_nets_by_smoothed_fitness(self.state.live_count())?
             .into_iter()
-            .find(|h| !self.on_probation(h)))
+            .find(|h| !self.cull_shielded(h, top.as_deref())))
     }
 }
 

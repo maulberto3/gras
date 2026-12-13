@@ -400,12 +400,22 @@ impl CoreEngine {
     }
 
     /// Whether ANY live net is cull-eligible right now (past its channel
-    /// probation). Consulted before building a child, so the check saves work.
+    /// probation AND not the rank-1 champion). Consulted before building a child,
+    /// so the check saves work.
     pub(crate) fn has_cull_eligible(&self) -> bool {
+        let top = self.top_ranked_net();
         self.state
             .live_hashes()
             .iter()
-            .any(|h| !self.on_probation(h))
+            .any(|h| !self.cull_shielded(h, top.as_deref()))
+    }
+
+    /// Whether a cull may NOT take `hash`: the born shield (`on_probation`) OR the champion
+    /// immunity — rank 1 of the live ranking is exempt for the whole run, so a long run cannot
+    /// spend the one net it is judged by. `top` is [`Self::top_ranked_net`], read ONCE per cull
+    /// decision so every candidate is measured against the same champion.
+    pub(crate) fn cull_shielded(&self, hash: &str, top: Option<&str>) -> bool {
+        Some(hash) == top || self.on_probation(hash)
     }
 
     /// The one-line detail for a roll skipped by the hard shield — shared
@@ -417,7 +427,7 @@ impl CoreEngine {
             self.config.population.mutation_probation_steps
         };
         format!(
-            "no cull-eligible net — every live net is inside its {branch} cull shield window (k={k} updates); roll spent, nothing culled/born"
+            "no cull-eligible net — every live net is the rank-1 champion or inside its {branch} cull shield window (k={k} updates); roll spent, nothing culled/born"
         )
     }
 

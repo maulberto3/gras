@@ -166,7 +166,6 @@ def test_unknown_hash_has_no_reading() -> None:
 if __name__ == "__main__":
     test_live_count_matches_the_artifacts()
     test_smoothed_fitness_is_the_recorded_score()
-    test_lambda_charges_the_window_spread()
     test_mean_type_reaches_the_ranking()
     test_unknown_hash_has_no_reading()
-    print("test_introspection: ok (5 checks)")
+    print("test_introspection: ok (4 checks)")

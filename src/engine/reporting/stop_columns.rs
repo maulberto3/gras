@@ -145,8 +145,10 @@ fn cull_legend(channel: &str, policy: &str, probation: usize) -> String {
         "`V`: the score the `{channel}` channel's cull evicts the HIGHEST of (the VICTIM score — \
          graded clock — so the next slot this channel needs takes that row. {criterion}. Never \
          confused with `age (A)`, which counts clocks. The policy is `{policy}`; a net inside its \
-         channel probation ({probation} updates) is exempt and cannot be taken, and `na` = not \
-         graded (no reading, born shield, lottery off){mark}"
+         channel probation ({probation} updates) is exempt and cannot be taken, the net holding \
+         RANK 1 of the live ranking is exempt for the whole run (the champion seat moves with the \
+         place, so whoever stands first is what no cull may spend), and `na` = not graded (no \
+         reading, born shield, lottery off){mark}"
     )
 }
 

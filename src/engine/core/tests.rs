@@ -880,6 +880,12 @@ fn rl_config(pop: usize) -> RaceConfig {
             options: topo,
             ..Default::default()
         },
+        // PINNED window: this fixture feeds the resume-parity tests, where the ticket draws must
+        // not move because a crate DEFAULT changed — the window is a subject of its own test.
+        ranking: crate::engine::config::RankingConfig {
+            policy_scoped_fitness: true,
+            ..Default::default()
+        },
         ..RaceConfig::defaults()
     }
 }
@@ -3102,19 +3108,21 @@ fn unfed_cull_evicts_the_most_tickets() {
         Some(hashes[2].as_str())
     );
 
-    // Best-first: the coin now feeds the BEST net, and the cull follows it there — the victim is
-    // the highest chance, not a second, quietly different ranking.
+    // Best-first: the coin now feeds the BEST net, and the cull would follow it there — except the
+    // best net is rank 1, and rank 1 is uncullable for the whole run, so both channels take the
+    // next-highest chance instead.
     eng.config.lottery.train_ticket = crate::engine::config::TrainTicket::from_bools(
         false,
         eng.config.lottery.train_ticket.updates_armed(),
     );
     assert_eq!(
         eng.select_most_tickets_victim().unwrap().as_deref(),
-        Some(hashes[0].as_str())
+        Some(hashes[1].as_str()),
+        "the champion is refused; the mid net is taken"
     );
     assert_eq!(
         eng.select_mutation_victim(5, 0).unwrap().as_deref(),
-        Some(hashes[0].as_str())
+        Some(hashes[1].as_str())
     );
     eng.config.lottery.train_ticket = crate::engine::config::TrainTicket::from_bools(
         true,
@@ -3210,10 +3218,12 @@ fn spent_cull_evicts_the_bad_net_that_already_spent_its_updates() {
     for (h, updates) in [(&hashes[0], 1usize), (&hashes[1], 9), (&hashes[2], 9)] {
         eng.state.net_mut(h).unwrap().step = updates;
     }
+    // `unfed` would take the BEST net here — the coin pays it the most — but that net is rank 1,
+    // and rank 1 is uncullable for the whole run, so the axe moves to the next-highest chance.
     assert_eq!(
         eng.select_most_tickets_victim().unwrap().as_deref(),
-        Some(hashes[0].as_str()),
-        "best-first: the coin pays the best net, and unfed evicts it"
+        Some(hashes[1].as_str()),
+        "best-first: the coin pays the best net, which the champion shield refuses; the mid net goes"
     );
     assert_eq!(
         eng.select_least_fit_most_updates_victim()
@@ -3233,6 +3243,69 @@ fn spent_cull_evicts_the_bad_net_that_already_spent_its_updates() {
         eng.select_least_fit_most_updates_victim().unwrap(),
         eng.select_least_fit_victim().unwrap()
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// RANK 1 IS UNCULLABLE: whatever net stands first is what no policy may spend, on either channel,
+/// for the whole run — the place, not the identity. A field of one is therefore never rebuilt.
+#[test]
+fn the_rank_one_net_is_never_culled() {
+    let dir = std::env::temp_dir().join("gras-rank-one-immunity");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut eng = engine(&dir, 24).unwrap();
+    eng.config.population.mutation_probation_steps = 0;
+    eng.config.population.crossover_probation_steps = 0;
+    eng.seed_population_internal(vec![tiny_topology(7), tiny_topology(8)], Some(0.5))
+        .unwrap();
+    let hashes = eng.state.live_hashes();
+    // 100 = best (rank 1, the champion), 200 = the only cullable seat.
+    for (h, mean) in [(&hashes[0], 100.0_f32), (&hashes[1], 200.0)] {
+        let mut buf = RollingBuffer::new(eng.config.ranking.smoothing_window);
+        buf.push(mean);
+        *eng.rolling_fitness.get_mut(h).unwrap() = buf;
+    }
+    assert_eq!(
+        eng.top_ranked_net().as_deref(),
+        Some(hashes[0].as_str()),
+        "the best net holds the champion seat"
+    );
+    // No probation anywhere, so only the champion shield can explain a skipped net.
+    assert!(!eng.on_probation(&hashes[0]) && !eng.on_probation(&hashes[1]));
+
+    // `least-fit` takes the weakest net, which is not the champion.
+    assert_eq!(
+        eng.select_least_fit_victim().unwrap().as_deref(),
+        Some(hashes[1].as_str())
+    );
+
+    // A policy that ranks the CHAMPION first refuses it: best-first pays the best net the highest
+    // ticket chance, and the cull still cannot take it.
+    eng.config.lottery.train_ticket = crate::engine::config::TrainTicket::MostFit;
+    eng.config.lottery.train_merit_p_min = 0.0;
+    assert_eq!(
+        eng.select_most_tickets_victim().unwrap().as_deref(),
+        Some(hashes[1].as_str()),
+        "the champion holds the highest chance and is still untouchable"
+    );
+
+    // A field of ONE, and it is the champion: every arm answers `None`, so the race is never
+    // left without the net it is judged by.
+    let solo_dir = dir.join("solo");
+    let mut solo = engine(&solo_dir, 25).unwrap();
+    solo.config.population.mutation_probation_steps = 0;
+    solo.config.population.crossover_probation_steps = 0;
+    solo.seed_population_internal(vec![tiny_topology(9)], Some(0.5))
+        .unwrap();
+    let only = solo.state.live_hashes();
+    let mut buf = RollingBuffer::new(solo.config.ranking.smoothing_window);
+    buf.push(100.0);
+    *solo.rolling_fitness.get_mut(&only[0]).unwrap() = buf;
+    assert_eq!(solo.top_ranked_net().as_deref(), Some(only[0].as_str()));
+    assert!(!solo.has_cull_eligible(), "the champion is not a slot");
+    assert_eq!(solo.select_least_fit_victim().unwrap(), None);
+    assert_eq!(solo.select_mutation_victim(5, 0).unwrap(), None);
+    assert_eq!(solo.select_random_victim(0).unwrap(), None);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5634,6 +5707,14 @@ fn exam_rows_stay_out_of_the_run_tensor_and_are_scored_once_at_stop() {
         },
         stop: crate::engine::config::StopConfig {
             max_steps: Some(2),
+            ..Default::default()
+        },
+        // NO turnover: this test grades the EXAM store's structure, so the two seeded nets must
+        // survive to the stop and both be reported (the rank-1 net is never cullable, so a roll
+        // here would replace the OTHER seat with an unread newborn).
+        evolution: crate::engine::config::EvolutionConfig {
+            crossover_share: 0.0,
+            mutation_share: 0.0,
             ..Default::default()
         },
         ..RaceConfig::defaults()

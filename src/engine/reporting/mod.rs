@@ -903,10 +903,14 @@ impl CoreEngine {
         // aims the axe, and the mark says which net the NEXT deal takes.
         let cross_rolls = self.marked_rolls(crate::engine::breed::evolve::RollKind::Crossover);
         let mut_rolls = self.marked_rolls(crate::engine::breed::evolve::RollKind::Mutation);
+        // The rank-1 champion is uncullable for the whole run, so the axe cannot name it: the
+        // marks point at the net the deal would actually take.
+        let top = self.top_ranked_net();
         let rank = |channel: CullChannel, taken: &[String]| -> Vec<String> {
             let mut scored: Vec<(String, f32)> = live
                 .iter()
                 .filter(|h| !taken.contains(*h))
+                .filter(|h| Some(h.as_str()) != top.as_deref())
                 .filter_map(|h| {
                     let score = self.ranking_score_of(h);
                     self.cull_v(channel, h, frame, score)

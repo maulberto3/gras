@@ -114,6 +114,17 @@ impl CoreEngine {
         self.ranked_live_impl(true)
     }
 
+    /// The net holding rank 1 of the live ranking — the CHAMPION SEAT, and the one net no cull may
+    /// take. `None` when no live net carries a reading (nothing is ranked yet), in which case no
+    /// net is protected and the cull policies answer alone.
+    ///
+    /// The immunity follows the PLACE, not the identity: whoever stands first is shielded, and a
+    /// net that falls off the top loses the shield the same clock. That is what keeps a long run
+    /// from spending its own best net — the one rank a run can never rebuild once it is gone.
+    pub(crate) fn top_ranked_net(&self) -> Option<String> {
+        self.ranked_live().into_iter().next().map(|(h, _)| h)
+    }
+
     /// This net's place in the live ranking RIGHT NOW (`1` = best), `None` when it has no reading
     /// to be ranked by. Read before a cull removes the net, it answers the one question the
     /// evolution audit needs: was the victim standing inside `champion_count` when it was taken?

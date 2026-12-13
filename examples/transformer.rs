@@ -32,11 +32,13 @@ const DEFAULT_CORPUS: &str = "README.md";
 /// Where the cached text segments live. Each `T`/segment count gets its own hashed folder.
 const DEFAULT_CACHE_DIR: &str = "data/attn";
 
-/// Characters of context per segment. Also the time axis every attn table is built for.
-const DEFAULT_SEQ_LEN: usize = 64;
+/// Characters of context per segment. Also the time axis every attn table is built for — short,
+/// so a clock buys many next-token judgements instead of one long one.
+const DEFAULT_SEQ_LEN: usize = 16;
 
-/// Rows cached. Segments are drawn across the corpus, not one per position.
-const DEFAULT_TEXT_SEGMENTS: usize = 1024;
+/// Rows cached. Segments are drawn across the corpus, not one per position — wide, so the short
+/// windows cover the whole corpus rather than re-reading the same stretch of it.
+const DEFAULT_TEXT_SEGMENTS: usize = 8192;
 
 /// The run's name in `engine.json` (informational).
 const RUN_NAME: &str = "transformer";
@@ -334,11 +336,13 @@ struct Cli {
     )]
     drift: f32,
 
-    /// Dropout probability applied when building the run's networks.
+    /// Dropout probability applied when building the run's networks. OFF by default here: a
+    /// language-model loss is regularized by its own data breadth, and dropout on a 16-token
+    /// window mostly hides the token the next one has to be predicted from.
     #[arg(
         long,
         value_name = "P",
-        default_value_t = 0.20,
+        default_value_t = 0.0,
         help_heading = "Search space"
     )]
     dropout: f32,

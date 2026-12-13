@@ -122,7 +122,7 @@ that engine accepts:
 | `log_level` | `none`, `summ`, `minimal`, `debug`, `trace` |
 | `mutation_cull_policy` | `least_fit`, `random`, `most_tickets`, `least_fit_most_updates` |
 | `standardize_op_pool` | `identity`, `layernorm`, `rmsnorm`, `instancenorm`, `groupnorm` |
-| `train_ticket` | `most_fit`, `most_fit_fewest_updates`, `most_fit_most_updates`, `least_fit_fewest_updates`, `least_fit_most_updates`, `least_fit` |
+| `train_ticket` | `most-fit`, `most-fit-fewest-updates`, `most-fit-most-updates`, `least-fit-fewest-updates`, `least-fit-most-updates`, `least-fit` |
 
 **Trainer and RL menus** — read from the same dict, keyed as `menus()` keys them:
 

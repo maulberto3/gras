@@ -34,11 +34,12 @@ pub const POP: usize = 50;
 /// a deadline, so the budget is the backstop, not the plan.
 pub const RACE_STEPS: usize = 50;
 
-/// Crossover turnover: the share of the live field replaced per clock, dealt as `round(share × pop)` rolls.
-pub const CROSSOVER_TURNOVER: f32 = 0.025;
+/// Crossover turnover: the share of the live field replaced per clock, dealt as `round(share × pop)` rolls — the crate default, so an example run turns over at the pace a library run does.
+pub const CROSSOVER_TURNOVER: f32 = 0.1;
 
-/// MUTATION turnover default, the mutation channel's own share of the field per clock.
-pub const MUTATION_TURNOVER: f32 = 0.005;
+/// MUTATION turnover default, the mutation channel's own share of the field per clock — the crate
+/// default's 2:1 split (a tenth by crossover, a twentieth by mutation).
+pub const MUTATION_TURNOVER: f32 = 0.05;
 
 /// Steps between population checkpoints — the era rotation and the CSV flush ride this.
 pub const CHECKPOINT_EVERY: usize = 50;
@@ -242,7 +243,7 @@ pub struct EngineArgs {
         value_name = "BOOL",
         num_args = 0..=1,
         default_missing_value = "true",
-        default_value_t = true,
+        default_value_t = gras::engine::config::DEFAULT_POLICY_SCOPED_FITNESS,
         help_heading = "Ranking"
     )]
     pub policy_scoped_fitness: bool,
