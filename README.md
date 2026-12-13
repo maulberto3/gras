@@ -52,7 +52,7 @@ By default the centre is the *median*, which one spike cannot move:
 
 A later batch scoring 0.95 would pull a plain mean upward. The median barely
 moves, so a net cannot buy its place with one good draw. Prefer a mean anyway?
-`arithmetic` and `signed_log` are one setter away (`set_fitness_mean_type`).
+`arithmetic` and `signed-log` are one setter away (`set_fitness_mean_type`).
 
 These five readings are rounded on purpose — they make the median argument land
 in one glance. The tables that *are* measurements say so, and are copied from a
@@ -77,10 +77,10 @@ better, so rank 1 holds the largest centre._
 
 | net | window centre | rank |
 |---|---:|---:|
-| A | 2.23 | 1 |
-| B | 2.16 | 2 |
-| C | 2.25 | 3 |
-| D | 2.31 | 4 |
+| A | 0.2500 | 1 |
+| B | 0.2500 | 2 |
+| C | 0.2344 | 3 |
+| D | 0.2188 | 4 |
 <!-- /gen:leaders -->
 
 Ten nets means ten of these numbers, recomputed as readings arrive. Nothing is
@@ -89,11 +89,19 @@ averaged across nets, and no net is compared on a batch another net did not see.
 ### Layer 3 — Now a ranking, and a way out
 
 The ranking gives the field an order. When a replacement slot opens, the weakest
-net is the first to go — but "weakest" is read with the update count beside it:
-the default cull takes the weak net that has ALREADY spent its updates, so a
-newborn that has not been paid yet outranks it and gets its updates before its
-tombstone. (`--crossover-cull-policy` / `--mutation-cull-policy`: `least_fit_most_updates`
-is the default, `least_fit` is the purely merit-based arm.)
+net is the first to go — but "weakest" is read with the update count beside it on
+the crossover channel: its default cull takes the weak net that has ALREADY spent
+its updates, so a newborn that has not been paid yet outranks it and gets its
+updates before its tombstone. (`--crossover-cull-policy`: `least-fit-most-updates`
+is the default; `--mutation-cull-policy`: `least-fit` is the default, because an
+immigrant replaces a random draw rather than a descendant, so the strict minimum
+goes and a leader is never the victim.)
+
+One net is never a victim at all: **rank 1 is uncullable for the whole run**. The
+shield follows the PLACE, not the identity — whoever stands first is protected,
+and a net that loses the top spot loses the shield on the same clock — so a long
+run cannot spend the one net it is judged by. Both channels honour it, and it is
+the reason a two-net field keeps turning over one seat instead of both.
 
 The timing is worth saying plainly: **at the top of a clock, gras uses the
 readings it already has to decide who leaves; then the survivors step.** A net
@@ -114,18 +122,23 @@ A vacated slot does not stay empty. There are two ways in:
   search pools. A novelty floor (`d_min = 0.4`) keeps it from being a near-copy
   of a blueprint the run already made.
 
-Each channel has a turnover share — 5% crossover, 2% mutation — rounded up to at
-least one roll per clock. At the default population of 10 that means **one
-crossover roll and one mutation roll every clock**, which is a lot of churn for a
-small field. Raise the population, or lower the shares, when you want a quieter
-race.
+Each channel has a turnover share — 10% crossover, 5% mutation. Read per UPDATES
+(`--evolve-every-updates`, the examples' default `5`), the share is dealt once the
+median net has gained that many updates: on a tabular run that is roughly every
+clock, and on an NLP run where one clock is one long step it is once every five
+updates per net — evolution is not allowed to outrun learning. The fraction
+carries between clocks, and `--evolve-max-wait` deals the clock-paced count anyway
+after that many clocks with nothing dealt, so a field that stops learning
+throttles evolution instead of freezing it. `--evolve-every-updates 0` restores
+the clock-paced arithmetic (one roll per channel at the default population of
+10).
 
 ### Layer 5 — Now tickets: not everyone trains every clock
 
 Here is the layer that changed the old picture. By default, a live net is not
 guaranteed an update on a given clock. It gets a **training ticket** with some
 probability, scaled by how well it ranks and how few updates it has had. The
-default ticket (`least_fit_fewest_updates`) pays the BOTTOM of the field that has
+default ticket (`least-fit-fewest-updates`) pays the BOTTOM of the field that has
 trained least — the ladder back up is funded from below, where a weak net still
 has updates to spend, while the comfortable leader sometimes rests.
 
@@ -159,14 +172,14 @@ config, trainer recipe), `history.csv` (every measured clock), `nets/<hash>.json
 (the ranking the next run can inherit).
 
 <!-- gen:artifacts -->
-_From the same run as the table above: 55 rows over 10 clocks._
+_From the same run as the table above: 46 rows over 10 clocks._
 
 | artifact | what it holds | this run |
 |---|---|---:|
 | `engine.json` | seed, config, trainer recipe | seed 13827759280116606227, 10 clocks |
-| `history.csv` | one row per live net per clock | 55 rows |
+| `history.csv` | one row per live net per clock | 46 rows |
 | `nets/<hash>.json` | the blueprints | 10 files |
-| `final-field.csv` | the stopping table | 10 rows — 8 ranked, 2 unmeasured; top `F = 2.23` |
+| `final-field.csv` | the stopping table | 10 rows — 8 ranked, 2 unmeasured; top `F = 0.2500` |
 | `champions.json` | the ranking the next run can inherit | 1 |
 <!-- /gen:artifacts -->
 
@@ -181,7 +194,7 @@ not enough to search. The examples set their own, much larger budgets.
 | **net / candidate** | one network in the population |
 | **population / field** | the live nets, taken together |
 | **reading** | one fitness measurement, taken on an eval batch |
-| **window** | the last `K` readings; `K = 5` by default |
+| **window** | the last `K` readings; `K = 5` by default (every reading, whatever weights produced it — `policy_scoped_fitness` is off by default) |
 | **centre** | the ranking number: the window's median by default |
 | **roll** | one replacement slot, crossover or mutation |
 | **ticket** | permission to take the clock's weight update |

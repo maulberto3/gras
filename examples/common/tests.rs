@@ -14,7 +14,7 @@ use gras::engine::config::{LogLevel, Precision};
 use gras::prelude::*;
 use std::path::Path;
 
-use crate::common::{EngineArgs, TrainerArgs, bar_reached, engine_config, no_bar};
+use crate::common::{EngineArgs, TrainerArgs, bar_reached, engine_config, no_bar, stop_bar};
 use gras::engine::clock::stop::Plateau;
 
 /// `EngineArgs` is a `clap::Args` (a fragment), not a `Parser` (a command) — flatten it
@@ -73,6 +73,11 @@ fn every_engine_flag_reaches_the_built_config() {
         "0.011",
         "--crossover-fitter-base",
         "false",
+        // The pace the two turnovers are read at
+        "--evolve-every-updates",
+        "3",
+        "--evolve-max-wait",
+        "4",
         // Search space (`--hidden-min` and the other node-count MINs are the examples' own
         // fields, declared beside their MAX, so they are not reachable from here)
         "--hidden-dim-min",
@@ -141,6 +146,14 @@ fn every_engine_flag_reaches_the_built_config() {
     assert_eq!(cfg.evolution.crossover_share, 0.031);
     assert_eq!(cfg.evolution.mutation_share, 0.011);
     assert!(!cfg.evolution.crossover_fitter_base);
+    assert_eq!(
+        (
+            cfg.evolution.evolve_every_updates,
+            cfg.evolution.evolve_max_wait
+        ),
+        (3, 4),
+        "the pace flags must reach the config, not just the CLI"
+    );
 
     // Topology
     assert_eq!(cfg.topology.options.input_dim, Some(4));
@@ -216,6 +229,23 @@ fn the_bar_stop_reads_the_runs_own_direction() {
     // Reaching the bar exactly counts as reached, in both directions.
     assert!(bar_reached(0.5, &snap(0.5, 0, Direction::Maximize)));
     assert!(bar_reached(0.5, &snap(0.5, 0, Direction::Minimize)));
+}
+
+/// The deadline arm: `--stop-not-reached-by N` ends the race at clock N when the bar was NOT
+/// crossed by then, and never before it — the whole point is that a runaway race gets a bound.
+#[test]
+fn the_deadline_arm_only_fires_when_the_bar_is_still_unmet() {
+    let deadline = |bar: f32, by: usize| stop_bar(bar, by);
+    // Clock 4 of 5, bar unmet: keep racing.
+    assert!(!deadline(0.9, 5)(&snap(0.4, 4, Direction::Maximize)));
+    // Clock 5, bar still unmet: give up.
+    assert!(deadline(0.9, 5)(&snap(0.4, 5, Direction::Maximize)));
+    // Clock 5, bar reached: the REACH arm fires first — the deadline never contradicts it.
+    assert!(deadline(0.9, 5)(&snap(0.95, 5, Direction::Maximize)));
+    // A minimize metric reads the same way round.
+    assert!(deadline(0.2, 5)(&snap(0.4, 5, Direction::Minimize)));
+    // `0` = off: no deadline, the reach arm alone.
+    assert!(!deadline(0.9, 0)(&snap(0.4, 999, Direction::Maximize)));
 }
 
 /// The no-change stop has no bar of its own, so its plateau target must be the always-reached

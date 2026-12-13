@@ -183,8 +183,9 @@ impl AttnBody {
     ///
     /// eli5: flodl's own init is unseeded, so leaving it would make the same
     /// blueprint produce different attention weights on every run — a replay
-    /// would no longer rebuild the same net. Same rule as a Linear node: uniform
-    /// in ±1/√fan_in, drawn in parameter order.
+    /// would no longer rebuild the same net. Same rule as a Linear node: a normal
+    /// truncated at ±2σ, σ = `init_std(fan_in)` (variance-matched to the old
+    /// uniform ±1/√fan_in), drawn in parameter order.
     pub fn seed_parameters_from(&mut self, mut rng: Option<&mut fastrand::Rng>) -> Result<()> {
         let Some(rng) = rng.as_deref_mut() else {
             // No seed supplied: keep flodl's init, exactly like `Linear` does.
@@ -194,11 +195,11 @@ impl AttnBody {
             let var = &p.variable;
             let data = var.data();
             let shape = data.shape();
-            let fan_in = *shape.last().unwrap_or(&1) as f64;
-            let bound = 1.0 / fan_in.sqrt();
+            let fan_in = *shape.last().unwrap_or(&1) as usize;
+            let std = crate::utils::seed::init_std(fan_in);
             let n: usize = shape.iter().product::<i64>() as usize;
             let values: Vec<f32> = (0..n)
-                .map(|_| ((rng.f64() * 2.0 - 1.0) * bound) as f32)
+                .map(|_| crate::utils::seed::trunc_normal(rng, std) as f32)
                 .collect();
             var.set_data(Tensor::from_f32(&values, &shape, data.device())?);
         }

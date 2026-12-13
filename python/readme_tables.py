@@ -98,25 +98,50 @@ def field_rows(text: str) -> list[dict[str, str]]:
     """The final field's data rows, keyed by the column they sit in.
 
     Rows are `│ <rank> ┆ <hash> ┆ … ┆ <fit> ┆ …`. The columns are drawn vertically
-    for humans, so there is no header line to measure: the field is the widest
-    table in the output (the champion index and anti-champion tables share the `│`
-    prefix but are 3 and 4 cells wide), and the two columns read here are checked
-    against what a rank row must contain.
+    for humans, so the header wraps over several lines and the column COUNT shifts
+    with the run (an RL run prints no `loss`); the `fit` column is therefore found
+    by NAME in the header block, never by a fixed index.
     """
+    # The `#` cell carries the card's MARKS inline (`1 ★` = rank 1 inside the champion
+    # slice, `·` = not saved), so the row pattern strips them rather than losing the row: the top
+    # net is exactly the row a reader wants first.
+    lines = text.splitlines()
     candidates = [
         [cell.strip() for cell in line.split("┆")]
-        for line in text.splitlines()
-        if re.match(r"^│\s*(\d+|na)\s+┆", line)
+        for line in lines
+        if re.match(r"^│\s*(\d+|na)\s*[★·]?\s*┆", line)
     ]
     if not candidates:
         raise SystemExit("the notebook's final field printed no rows — run `make notebook`")
     width = max(len(cells) for cells in candidates)
+    # The header: the nearest `│ # ┆ hash ┆ …` line above the first data row. Its cells line up
+    # 1:1 with the data rows', so the `fit` column's index is read off it by name.
+    def is_data_row(line: str) -> bool:
+        return len(line.split("┆")) == width and line.split("┆")[0].strip()[
+            len("│") :
+        ].strip(" ★·").isdigit()
+
+    first_row = next(i for i, line in enumerate(lines) if is_data_row(line))
+    fit_idx = None
+    for i in range(first_row - 1, max(0, first_row - 40), -1):
+        head = [cell.strip() for cell in lines[i].split("┆")]
+        if len(head) == width and head[0][len("│") :].strip().startswith("#"):
+            fit_idx = next((k for k, cell in enumerate(head) if cell.startswith("fit")), None)
+            break
+    if fit_idx is None:
+        raise SystemExit(
+            "the notebook's final field has no `fit` header cell — run `make notebook`"
+            " and recheck this parser"
+        )
     rows = []
     for cells in candidates:
         if len(cells) != width:
             continue
-        rank = cells[0].lstrip("│ ").strip()
-        fit = cells[12].replace("★", "").strip()
+        rank = cells[0].lstrip("│ ").strip().strip("★·").strip()
+        # The fit cell carries the card's inline marks too (`0.2500 ★ ↑`): the number is the
+        # first token, the marks after it say saved / trend.
+        fit_cell = cells[fit_idx].replace("★", " ").split()
+        fit = fit_cell[0] if fit_cell else "na"
         if not re.fullmatch(r"[0-9a-f]{8}", cells[1]) or not re.fullmatch(r"\d+\.\d+|na", fit):
             raise SystemExit(
                 "the notebook's final field does not look like `# / hash / … / fit`"

@@ -34,20 +34,28 @@ impl TrainTicket {
 
     /// [`Self::ALL`] as the spellings [`Self::as_str`] prints, for messages that list the choices.
     pub const ALL_NAMES: [&str; 6] = [
-        "most_fit",
-        "most_fit_fewest_updates",
-        "most_fit_most_updates",
-        "least_fit_fewest_updates",
-        "least_fit_most_updates",
-        "least_fit",
+        "most-fit",
+        "most-fit-fewest-updates",
+        "most-fit-most-updates",
+        "least-fit-fewest-updates",
+        "least-fit-most-updates",
+        "least-fit",
     ];
 
-    /// The spelling `engine.json` records, the CLI accepts and the log prints.
+    /// The spelling `engine.json` records, the CLI accepts and the log prints: HYPHENATED, like
+    /// the flags. Pre-2.5 headers wrote underscores; [`Self::parse`] folds both.
     pub fn as_str(self) -> &'static str {
-        self.into()
+        match self {
+            TrainTicket::MostFit => "most-fit",
+            TrainTicket::MostFitFewestUpdates => "most-fit-fewest-updates",
+            TrainTicket::MostFitMostUpdates => "most-fit-most-updates",
+            TrainTicket::LeastFitFewestUpdates => "least-fit-fewest-updates",
+            TrainTicket::LeastFitMostUpdates => "least-fit-most-updates",
+            TrainTicket::LeastFit => "least-fit",
+        }
     }
 
-    /// Parse a recorded or typed spelling: case, spaces and hyphens fold to `_`, so `Least-Fit Fewest Updates` reads as `least_fit_fewest_updates`. `None` = not a leg, which…
+    /// Parse a recorded or typed spelling: case, spaces and hyphens fold to `_`, so the recorded `Least-Fit Fewest Updates` and a pre-2.5 header's `least_fit_fewest_updates` both read as `least_fit_fewest_updates`. `None` = not a leg, which…
     pub fn parse(raw: &str) -> Option<Self> {
         let key = raw.trim().to_ascii_lowercase().replace([' ', '-'], "_");
         match key.as_str() {

@@ -51,10 +51,14 @@ impl CoreEngine {
         );
         // `""` = a header written before the knob: those runs averaged arithmetically,
         // which is what the default spells, so the two compare equal.
+        // Compare the FAMILY, not the spelling: a header written before 2.5 records
+        // `signed_log` where today's `Display` prints `signed-log`, and that is the same run.
         let rec_mean = if recorded.mean_type.is_empty() {
             crate::engine::config::DEFAULT_MEAN_TYPE.to_string()
         } else {
-            recorded.mean_type.clone()
+            crate::engine::config::MeanType::parse(&recorded.mean_type)
+                .unwrap_or(crate::engine::config::DEFAULT_MEAN_TYPE)
+                .to_string()
         };
         push(
             "mean_type",
@@ -182,11 +186,23 @@ impl CoreEngine {
             // `""` = a header written before the field: those runs culled the lowest fitness, so
             // the legacy spelling names that arm explicitly (not the `#[default]` arm, which the
             // defaults have since moved to the spent one).
-            let rec = if rec.is_empty() {
-                crate::engine::breed::cull::CrossCullPolicy::LeastFit.to_string()
+            // Compare the ARM, not the spelling: a pre-2.5 header records
+            // `least_fit_most_updates` where today's `Display` prints `least-fit-most-updates`.
+            let rec_arm = if rec.is_empty() {
+                Some(crate::engine::breed::cull::CrossCullPolicy::LeastFit)
             } else {
-                rec
+                rec.parse::<crate::engine::breed::cull::CrossCullPolicy>()
+                    .ok()
             };
+            let cur_arm = cur
+                .parse::<crate::engine::breed::cull::CrossCullPolicy>()
+                .ok();
+            if rec_arm.is_some() && rec_arm == cur_arm {
+                continue;
+            }
+            let rec = rec_arm
+                .map(|arm| arm.to_string())
+                .unwrap_or_else(|| rec.clone());
             push(label, rec.clone(), cur, format!("{setter}({rec})"));
         }
         for (label, setter, rec, cur) in [
@@ -242,6 +258,32 @@ impl CoreEngine {
                 fmt_cfg(rec),
                 fmt_cfg(cur),
                 format!("{setter}({})", fmt_cfg(rec)),
+            );
+        }
+        // The LEARNING PACE changes how many rolls a clock deals, so adopting the header's value
+        // silently would change every birth from here — same class as the shares above.
+        for (label, setter, rec, cur) in [
+            (
+                "evolve_every_updates",
+                "set_evolution_every_updates",
+                recorded.evolve_every_updates,
+                current.evolution.evolve_every_updates,
+            ),
+            (
+                "evolve_max_wait",
+                "set_evolution_max_wait",
+                recorded.evolve_max_wait,
+                current.evolution.evolve_max_wait,
+            ),
+        ] {
+            if rec == cur {
+                continue;
+            }
+            push(
+                label,
+                rec.to_string(),
+                cur.to_string(),
+                format!("{setter}({rec})"),
             );
         }
         for (label, setter, rec, cur) in [(

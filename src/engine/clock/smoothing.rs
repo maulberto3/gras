@@ -302,9 +302,14 @@ pub enum MeanType {
 }
 
 impl MeanType {
-    /// The spelling `engine.json` records and the log prints.
+    /// The spelling `engine.json` records and the log prints: HYPHENATED, like the flags
+    /// (`signed-log`). Pre-2.5 headers wrote `signed_log`; [`Self::parse`] takes both.
     pub fn as_str(&self) -> &'static str {
-        (*self).into()
+        match self {
+            MeanType::Arithmetic => "arithmetic",
+            MeanType::SignedLog => "signed-log",
+            MeanType::Median => "median",
+        }
     }
 
     /// Parse a recorded spelling. Unknown (and `""` from a header written before the
@@ -519,7 +524,7 @@ mod spelling_pins {
     fn mean_type_spellings_hold() {
         for (v, s) in [
             (MeanType::Arithmetic, "arithmetic"),
-            (MeanType::SignedLog, "signed_log"),
+            (MeanType::SignedLog, "signed-log"),
             (MeanType::Median, "median"),
         ] {
             assert_eq!(v.as_str(), s);
@@ -528,6 +533,8 @@ mod spelling_pins {
             assert_eq!(MeanType::from_str(s).unwrap(), v);
         }
         assert_eq!(MeanType::parse("average"), Some(MeanType::Arithmetic));
+        // The pre-2.5 header spelling still reads back as the same family.
+        assert_eq!(MeanType::parse("signed_log"), Some(MeanType::SignedLog));
         assert_eq!(MeanType::parse("signed-log"), Some(MeanType::SignedLog));
     }
 }

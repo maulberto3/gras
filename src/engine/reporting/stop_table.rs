@@ -233,6 +233,12 @@ pub(crate) struct StopRow<'a> {
     /// The field the LAST dealt clock drew from, shared by every row of the card
     /// ticket cell costs no extra walk. `None` = the lottery was off / never armed.
     pub(crate) lottery: Option<LotteryFrame>,
+    /// The crossover channel's next victim, as its own selector picks it — the `←` glyph
+    /// inside the `cull cross` column. `false` = not that row (or a `random` arm, which has
+    /// no ranking to name).
+    pub(crate) cross_victim: bool,
+    /// The same for the mutation channel, whose policy is set by its own flag.
+    pub(crate) mut_victim: bool,
 }
 
 /// One card's own structural summary: the mean `Δcrown` and `Δpop` over the rows it printed.
@@ -358,11 +364,14 @@ pub(crate) fn origin_cell(created_from: Option<&str>, born: usize) -> String {
 
 /// Run-accounting population tally as `field | count` rows for the CFY stop card.
 /// Every counter the old prose carried is one cell; `alive` is passed in at stop.
-pub(crate) fn accounting_population(
+/// The same tally, plus the rolls THIS clock dealt and, when a learning pace dealt none, the `⏱`
+/// that says the card's `←` marks are the NEXT deal's victims rather than this clock's.
+pub(crate) fn accounting_population_paced(
     a: &crate::state::RunAccounting,
     alive: usize,
+    rolls: Option<(usize, usize)>,
 ) -> Vec<(String, String)> {
-    vec![
+    let mut rows = vec![
         ("born".to_string(), a.born.to_string()),
         ("  founders (random)".to_string(), a.founders.to_string()),
         (
@@ -395,12 +404,41 @@ pub(crate) fn accounting_population(
             "  culled (mutation roll)".to_string(),
             a.culls_immigrant.to_string(),
         ),
+        // The evolution-critical split of the two rows above: a champion-rank cull took a net
+        // that stood inside `champion_count`, i.e. one the stop card would have marked `★`.
+        (
+            "  of them champion-rank".to_string(),
+            format!(
+                "{} ({} crossover · {} mutation){}",
+                a.champion_culls,
+                a.champion_culls_crossover,
+                a.champion_culls_immigrant,
+                // `⚠` is the trail: this run has spent at least one net that stood inside
+                // `champion_count`, which is the event the counter exists for.
+                if a.champion_culls > 0 { " ⚠" } else { "" }
+            ),
+        ),
         ("alive at stop".to_string(), alive.to_string()),
         (
             "evolution-deferred clocks".to_string(),
             a.deferred_clocks.to_string(),
         ),
-    ]
+    ];
+    if let Some((cross, mutate)) = rolls {
+        rows.push((
+            "rolls (this clock)".to_string(),
+            format!(
+                "{cross} crossover · {mutate} mutation{}",
+                if cross == 0 && mutate == 0 {
+                    " ⏱ quiet: the learning pace has not accrued a roll yet, so the \
+                     `←` marks name the NEXT deal's nets"
+                } else {
+                    ""
+                }
+            ),
+        ));
+    }
+    rows
 }
 
 /// Run-accounting rolls MATRIX (CFY-C): one row per roll kind, one column per outcome.
@@ -715,7 +753,7 @@ mod tests {
         minimal_score_cell(37.4, " (∆+4.50)", Direction::Maximize)
     }
 
-    use super::{accounting_population, accounting_rolls, summarize_rows};
+    use super::{accounting_population_paced, accounting_rolls, summarize_rows};
     use crate::state::RunAccounting;
 
     #[test]
@@ -776,6 +814,10 @@ mod tests {
             culls: 164,
             culls_crossover: 65,
             culls_immigrant: 99,
+            // One of those 164 stood inside the champion slice when it was taken.
+            champion_culls: 1,
+            champion_culls_crossover: 1,
+            champion_culls_immigrant: 0,
             crossover_rolls: 250,
             crossover_fired: 62,
             crossover_attempts: 171,
@@ -786,11 +828,17 @@ mod tests {
             deferred_clocks: 12,
         };
         // Population tally: every counter the old prose carried, one cell each.
-        let pop = accounting_population(&a, 50);
+        let pop = accounting_population_paced(&a, 50, None);
         let get = |k: &str| pop.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
         assert_eq!(get("born").as_deref(), Some("214"));
         assert_eq!(get("  founders (random)").as_deref(), Some("45"));
         assert_eq!(get("  founders (inherited)").as_deref(), Some("5"));
+        assert_eq!(
+            get("  of them champion-rank").as_deref(),
+            Some("1 (1 crossover · 0 mutation) ⚠"),
+            "the champion-rank culls are a split of the cull rows, not a new total, and the ⚠ is the \
+             per-run trail beside the count"
+        );
         assert_eq!(get("  mutations (random)").as_deref(), Some("99"));
         assert_eq!(get("  crossover children").as_deref(), Some("65"));
         assert_eq!(get("culled").as_deref(), Some("164"));
@@ -798,6 +846,18 @@ mod tests {
         assert_eq!(get("  culled (mutation roll)").as_deref(), Some("99"));
         assert_eq!(get("alive at stop").as_deref(), Some("50"));
         assert_eq!(get("evolution-deferred clocks").as_deref(), Some("12"));
+        // No pace in this fixture ⇒ no roll row at all (the card only names rolls it was told).
+        assert_eq!(get("rolls (this clock)"), None);
+        // With the clock's dealt budget the row appears, and a silent clock says WHY it was
+        // silent instead of leaving the reader to guess at a card full of `←`.
+        let paced = accounting_population_paced(&a, 50, Some((0, 0)));
+        let quiet = paced
+            .iter()
+            .find(|(k, _)| k == "rolls (this clock)")
+            .map(|(_, v)| v.clone())
+            .expect("the paced card names the clock's rolls");
+        assert!(quiet.starts_with("0 crossover · 0 mutation"), "{quiet}");
+        assert!(quiet.contains('⏱'), "a quiet clock is marked: {quiet}");
         // Rolls matrix: one row per roll kind, one column per outcome. A roll
         // bought nothing is reported, not hidden.
         let (header, rows) = accounting_rolls(&a);

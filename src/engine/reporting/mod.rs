@@ -27,6 +27,14 @@ const EVAL_BENCH_REPS: usize = 8;
 /// stop sweep into a long job. The cell prints cost per ROW, so the cap changes no reading.
 const EVAL_BENCH_MAX_ROWS: usize = 256;
 
+/// Which channel's cull a `V` belongs to. The two channels carry their own policy (and their own
+/// probation window), so "the victim" is a per-channel answer, never one shared number.
+#[derive(Clone, Copy)]
+enum CullChannel {
+    Cross,
+    Mutation,
+}
+
 impl CoreEngine {
     /// Price every live net's eval forward ONCE, at the terminal stop, and stamp it into
     /// `meta.eval` — the number the `eval time (µs)` column and `nets/<hash>.json` carry.
@@ -404,7 +412,16 @@ impl CoreEngine {
         let (rolls_header, rolls_rows) = accounting_rolls(&self.accounting);
         let accounting_body = format!(
             "{}\n{}",
-            crate::utils::cfy::kv(&accounting_population(&self.accounting, live.len())),
+            crate::utils::cfy::kv(
+                &crate::engine::reporting::stop_table::accounting_population_paced(
+                    &self.accounting,
+                    live.len(),
+                    Some((
+                        self.rolls_at(crate::engine::breed::evolve::RollKind::Crossover),
+                        self.rolls_at(crate::engine::breed::evolve::RollKind::Mutation),
+                    )),
+                )
+            ),
             crate::utils::cfy::table(&rolls_header, &rolls_rows),
         );
         crate::utils::cfy::emit(&crate::utils::cfy::card(
@@ -778,6 +795,9 @@ impl CoreEngine {
             .iter()
             .map(|(h, s)| (h.as_str(), s))
             .collect();
+        // The two nets this clock's culls would take, in the order the clock deals the rolls, so
+        // the marks cannot name a net the engine would not evict (or the same net twice).
+        let victims = self.next_cull_victims(plan.dealt_clock, lottery);
         for (hash, fit) in rows {
             if fit.is_some() {
                 rank += 1;
@@ -797,6 +817,8 @@ impl CoreEngine {
                 plan,
                 exam: exam.get(hash).copied().flatten(),
                 lottery,
+                cross_victim: victims.0.as_deref() == Some(hash.as_str()),
+                mut_victim: victims.1.as_deref() == Some(hash.as_str()),
             });
             table.add_row(cells.inlined);
             // `final-field.csv` carries no verdict cell: every column stays the plain
@@ -811,6 +833,132 @@ impl CoreEngine {
             },
             grid,
         )
+    }
+
+    /// One channel's cull score `V` for one net — the SAME three-branch number the cell prints,
+    /// so the arrow and the number beside it can never disagree. `None` = this channel does not
+    /// score the net (`random` arm, or not graded: no reading, born shield, lottery off).
+    fn cull_v(
+        &self,
+        channel: CullChannel,
+        hash: &str,
+        frame: Option<LotteryFrame>,
+        score: Option<f32>,
+    ) -> Option<f32> {
+        use crate::engine::config::{CrossCullPolicy, MutationCullPolicy};
+        let frame = frame?;
+        // The same gate the cell uses: an ungraded net has no `V` at all.
+        self.train_lottery_parts(hash, Some(frame), score)?;
+        match channel {
+            CullChannel::Cross => match self.config.evolution.crossover_cull_policy {
+                CrossCullPolicy::Random => None,
+                CrossCullPolicy::MostTickets => {
+                    Some(self.train_lottery_p_eff_from(hash, Some(frame), score))
+                }
+                CrossCullPolicy::LeastFit => Some(self.cull_badness(hash, frame, score)?),
+                CrossCullPolicy::LeastFitMostUpdates => {
+                    self.train_lottery_spent_fraction(hash, Some(frame), score)
+                }
+            },
+            CullChannel::Mutation => match self.config.evolution.mutation_cull_policy {
+                MutationCullPolicy::Random => None,
+                MutationCullPolicy::MostTickets => {
+                    Some(self.train_lottery_p_eff_from(hash, Some(frame), score))
+                }
+                MutationCullPolicy::LeastFit => Some(self.cull_badness(hash, frame, score)?),
+                MutationCullPolicy::LeastFitMostUpdates => {
+                    self.train_lottery_spent_fraction(hash, Some(frame), score)
+                }
+            },
+        }
+    }
+
+    /// `Fm⁻` — the worst-first place, whichever end the ticket's band pays.
+    fn cull_badness(&self, hash: &str, frame: LotteryFrame, score: Option<f32>) -> Option<f32> {
+        let (f, _, _) = self.train_lottery_parts(hash, Some(frame), score)?;
+        Some(if self.config.lottery.train_ticket.fitness_inverted() {
+            f
+        } else {
+            1.0 - f
+        })
+    }
+
+    /// The nets each channel's cull takes FIRST on the card's clock, in the order the clock
+    /// actually deals them. Crossover rolls run before mutation rolls (`core/mod.rs` 3a then 3b),
+    /// and every accepted roll evicts its victim at once, so the mutation arrow is read off a
+    /// field the crossover victims have already left — the two arrows are never the same net.
+    ///
+    /// The order inside a channel is the selectors' own: highest `V`, lowest hash on a tie
+    /// (`breed/cull.rs`). A `random` arm marks nothing: the draw belongs to the roll's clock.
+    fn next_cull_victims(
+        &self,
+        clock: usize,
+        frame: Option<LotteryFrame>,
+    ) -> (Option<String>, Option<String>) {
+        if clock < self.config.population.init_probation_steps || !self.has_cull_eligible() {
+            return (None, None);
+        }
+        let live = self.state.live_hashes();
+        // `marked_rolls`, not `rolls_at`: under a learning pace a clock that deals nothing still
+        // aims the axe, and the mark says which net the NEXT deal takes.
+        let cross_rolls = self.marked_rolls(crate::engine::breed::evolve::RollKind::Crossover);
+        let mut_rolls = self.marked_rolls(crate::engine::breed::evolve::RollKind::Mutation);
+        // The rank-1 champion is uncullable for the whole run, so the axe cannot name it: the
+        // marks point at the net the deal would actually take.
+        let top = self.top_ranked_net();
+        let rank = |channel: CullChannel, taken: &[String]| -> Vec<String> {
+            let mut scored: Vec<(String, f32)> = live
+                .iter()
+                .filter(|h| !taken.contains(*h))
+                .filter(|h| Some(h.as_str()) != top.as_deref())
+                .filter_map(|h| {
+                    let score = self.ranking_score_of(h);
+                    self.cull_v(channel, h, frame, score)
+                        .map(|v| (h.clone(), v))
+                })
+                .collect();
+            scored.sort_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            scored.into_iter().map(|(h, _)| h).collect()
+        };
+        let cross_order = rank(CullChannel::Cross, &[]);
+        // Every crossover slot this clock empties; the mutation rolls see the field after them.
+        let evicted: Vec<String> = cross_order.iter().take(cross_rolls).cloned().collect();
+        let cross = cross_order.first().cloned();
+        let mutation = if mut_rolls == 0 {
+            None
+        } else {
+            rank(CullChannel::Mutation, &evicted).first().cloned()
+        };
+        (cross, mutation)
+    }
+
+    /// The net the NEXT train-ticket draw is most likely to pay (`→`): the highest chance in the
+    /// field, ties broken by hash, so the mark is deterministic and names one row per card.
+    fn next_ticket_net(&self) -> Option<String> {
+        let frame = self.lottery_frame()?;
+        let mut best: Option<(String, f32)> = None;
+        for h in self.state.live_hashes() {
+            // A shielded net runs without a draw, so it cannot be "paid next".
+            if self.on_probation(&h) {
+                continue;
+            }
+            let p = self.train_lottery_p_eff(&h, Some(frame));
+            let better = match &best {
+                None => true,
+                Some((best_hash, best_p)) => {
+                    p > *best_p + f32::EPSILON
+                        || ((p - *best_p).abs() <= f32::EPSILON && h < *best_hash)
+                }
+            };
+            if better {
+                best = Some((h, p));
+            }
+        }
+        best.map(|(h, _)| h)
     }
 
     /// ONE row of the stop-time table: the cells, in header order, with the single `na`
@@ -931,36 +1079,18 @@ impl CoreEngine {
         // The chance the coin gave this net on the LAST dealt clock — the same `p_eff` the debug
         // card prints.
         let p_cell = self.stop_ticket_p(row.hash, row.lottery, score);
-        cells.push(p_cell.clone());
+        cells.push(p_cell);
         // ── what the NEXT slot takes, per channel ── `T` is who the coin PAYS; `V` is who the cull
-        // EVICTS, on the same graded clock and the same field. The cell is read off the cull's OWN
-        // selector arithmetic, so a reader can SEE the victim before the slot is taken, and the
-        // column cannot disagree with the net the selector would actually pick.
-        let badness = parts.map(|(f, _, _)| {
-            if self.config.lottery.train_ticket.fitness_inverted() {
-                f
-            } else {
-                1.0 - f
-            }
-        });
-        let cross_cull = match self.config.evolution.crossover_cull_policy {
-            crate::engine::config::CrossCullPolicy::Random => None,
-            // The cull reads the SAME `p` the ticket cell prints: the coin's favourite is the victim.
-            crate::engine::config::CrossCullPolicy::MostTickets => Some(p_cell.clone()),
-            crate::engine::config::CrossCullPolicy::LeastFit => badness.map(fmt_cell),
-            crate::engine::config::CrossCullPolicy::LeastFitMostUpdates => self
-                .train_lottery_spent_fraction(row.hash, row.lottery, score)
-                .map(fmt_cell),
-        };
-        // The mutation channel has its OWN policy, so it gets its own read of the same three numbers.
-        let mut_cull = match self.config.evolution.mutation_cull_policy {
-            crate::engine::config::MutationCullPolicy::Random => None,
-            crate::engine::config::MutationCullPolicy::MostTickets => Some(p_cell),
-            crate::engine::config::MutationCullPolicy::LeastFit => badness.map(fmt_cell),
-            crate::engine::config::MutationCullPolicy::LeastFitMostUpdates => self
-                .train_lottery_spent_fraction(row.hash, row.lottery, score)
-                .map(fmt_cell),
-        };
+        // EVICTS, on the same graded clock and the same field. ONE function computes the cell and
+        // the `←` arrow (`cull_v`), so a row cannot print one number and be marked by another, and
+        // the number is the cull's OWN arithmetic — the selector ranks exactly this column.
+        let cross_cull = self
+            .cull_v(CullChannel::Cross, row.hash, row.lottery, score)
+            .map(fmt_cell);
+        // The mutation channel has its OWN policy, so it gets its own read of the same numbers.
+        let mut_cull = self
+            .cull_v(CullChannel::Mutation, row.hash, row.lottery, score)
+            .map(fmt_cell);
         cells.push(cross_cull.unwrap_or_else(dash));
         cells.push(mut_cull.unwrap_or_else(dash));
         // `A` — clocks lived, inclusive of the birth clock — closes the ranking run beside the ticket: `T` is the chance per clock, `A` how many clocks this net was there to be…
@@ -1008,6 +1138,55 @@ impl CoreEngine {
             inlined[col(COL_AGE)].push(' ');
             inlined[col(COL_AGE)].push('b');
         }
+        // ── the cull's own verdict, inside the column that ranks it ── `←` says THIS row is the
+        // net the channel's next slot takes at the shown clock. Both cells are decided by the same
+        // selectors `stop_cull_victims` calls, so the glyph cannot point at a net the cull skips.
+        if row.cross_victim {
+            let c = col(COL_CULL_CROSS);
+            inlined[c].push_str(" ←");
+        }
+        if row.mut_victim {
+            let c = col(COL_CULL_MUT);
+            inlined[c].push_str(" ←");
+        }
+        // ── slice membership ── `★` on the RANK cell says the net stands inside `champion_count`,
+        // the slice a cull would SPEND. The other `★` (on `fit`) is the saved set written at stop;
+        // the two are different questions, so they sit on different columns.
+        if row
+            .rank
+            .is_some_and(|r| r <= self.config.population.champion_count.max(1))
+        {
+            inlined[0].push_str(" ★");
+        }
+        // ── direction of travel ── the window centre's least-squares slope, read in the run's OWN
+        // metric direction, so `↑` always means "getting better" on a maximize AND a minimize run.
+        if let Some(slope) = self.rolling_trend.get(row.hash).and_then(|t| t.slope()) {
+            if slope != 0.0 {
+                let better = match self.fitness.direction() {
+                    crate::utils::fitness::Direction::Maximize => slope > 0.0,
+                    crate::utils::fitness::Direction::Minimize => slope < 0.0,
+                };
+                let fit = col(fit_column(self.config.ranking.mean_type));
+                inlined[fit].push_str(if better { " ↑" } else { " ↓" });
+            }
+        }
+        // ── the coin ── `e` = this net ran WITHOUT a ticket (its shield exempts it, so the draw
+        // never had to pay it) — the companion to the `b` that says why; `→` = the net the NEXT
+        // draw pays most, so the table names who learns next, not only who leaves next.
+        let ticket_col = row
+            .plan
+            .columns
+            .iter()
+            .position(|c| c.starts_with("ticket minmax"));
+        if let Some(t) = ticket_col {
+            if self.on_probation(row.hash) {
+                inlined[t].push_str(" e");
+            }
+            if self.next_ticket_net().as_deref() == Some(row.hash) {
+                inlined[t].push_str(" →");
+            }
+        }
+
         // Two marks on the column that owns what they describe — `updates (U)`, the learning budget: `r<n>` = the recovery retries this net spent inside single clocks (each one a…
         if let Some(s) = state {
             let u = col(COL_UPDATES);

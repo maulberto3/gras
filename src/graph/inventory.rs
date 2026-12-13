@@ -59,7 +59,8 @@ impl LayerInventory {
         self.seen.clear();
     }
 
-    /// `in*out` weight values followed by `out` bias values, uniform in `[-1, 1)`.
+    /// `in*out` weight values followed by `out` bias values, at UNIT scale (a normal
+    /// truncated at ±2σ); consumers multiply by `init_std(fan_in)` for their width.
     pub fn piece(&mut self, kind: PieceKind, in_dim: usize, out_dim: usize) -> &[f64] {
         let occurrence = {
             let next = self.seen.entry((kind, in_dim, out_dim)).or_insert(0);
@@ -97,11 +98,14 @@ fn salt(key: &PieceKey) -> u64 {
     xxhash_rust::xxh3::xxh3_64(&bytes)
 }
 
-/// The canonical draw for one piece.
+/// The canonical draw for one piece — unit-scale truncated normals, so the same piece can
+/// be scaled by whatever fan-in the consumer's layer has.
 fn draw(run_seed: u64, key: &PieceKey) -> Vec<f64> {
     let n = key.in_dim * key.out_dim + key.out_dim;
     let mut rng = fastrand::Rng::with_seed(derive_seed(run_seed, salt(key) as usize));
-    (0..n).map(|_| rng.f64() * 2.0 - 1.0).collect()
+    (0..n)
+        .map(|_| crate::utils::seed::trunc_normal(&mut rng, 1.0))
+        .collect()
 }
 
 #[cfg(test)]

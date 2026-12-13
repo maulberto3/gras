@@ -27,12 +27,13 @@ impl CrossoverOp {
 }
 
 impl std::fmt::Display for CrossoverOp {
-    /// The STABLE spelling the pool record, the log and `engine.json` use.
+    /// The STABLE spelling the pool record, the log and `engine.json` use: HYPHENATED, like the
+    /// flags. Pre-2.5 headers and pool entries wrote `one_point`; `TryFrom` folds both.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            CrossoverOp::OnePoint => "one_point",
+            CrossoverOp::OnePoint => "one-point",
             CrossoverOp::Uniform => "uniform",
-            CrossoverOp::OnePointTail => "one_point_tail",
+            CrossoverOp::OnePointTail => "one-point-tail",
         })
     }
 }
@@ -42,12 +43,14 @@ impl std::fmt::Display for CrossoverOp {
 impl TryFrom<&str> for CrossoverOp {
     type Error = String;
     fn try_from(s: &str) -> Result<Self, Self::Error> {
-        match s.to_lowercase().as_str() {
+        // `-` and `_` are the same key, so a recorded `one-point` and a legacy `one_point` pool
+        // entry both land here.
+        match s.trim().to_lowercase().replace([' ', '-'], "_").as_str() {
             "one_point" | "onepoint" => Ok(CrossoverOp::OnePoint),
             "uniform" => Ok(CrossoverOp::Uniform),
             "one_point_tail" | "onepointtail" => Ok(CrossoverOp::OnePointTail),
             other => Err(format!(
-                "unknown crossover op '{other}' (use \"one_point\", \"uniform\" or \"one_point_tail\")"
+                "unknown crossover op '{other}' (use \"one-point\", \"uniform\" or \"one-point-tail\")"
             )),
         }
     }
@@ -58,10 +61,15 @@ mod tests {
     use super::CrossoverOp;
 
     /// The wire name is what `engine.json` records and what a resume parses back, so the
-    /// spelling has to round-trip — including the no-underscore alias.
+    /// spelling has to round-trip — including the no-underscore alias and the pre-2.5
+    /// underscore form a older header and an older pool entry carry.
     #[test]
     fn tail_operator_round_trips_its_wire_name() {
-        assert_eq!(CrossoverOp::OnePointTail.to_string(), "one_point_tail");
+        assert_eq!(CrossoverOp::OnePointTail.to_string(), "one-point-tail");
+        assert_eq!(
+            CrossoverOp::try_from("one-point-tail").unwrap(),
+            CrossoverOp::OnePointTail
+        );
         assert_eq!(
             CrossoverOp::try_from("one_point_tail").unwrap(),
             CrossoverOp::OnePointTail

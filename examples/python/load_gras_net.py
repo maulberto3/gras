@@ -27,8 +27,9 @@ Requirements: `pip install safetensors torch` (numpy optional). Test:
 
 Seeded reproduction: when no trained-weights file exists, the loader rebuilds the
 net's INITIAL weights from its blueprint `topology_seed`, bit-identical to gras's
-build (gras draws uniform[-1/sqrt(in), 1/sqrt(in)] from a seeded `fastrand` wyrand
-stream — see `_SeedRng`). That gives a fresh net with the exact architecture of a
+build (gras draws a normal truncated at ±2σ from a seeded `fastrand` wyrand
+stream, σ = 1/√(3·fan_in) — see `_SeedRng` and `_trunc_normal`). That gives a fresh
+net with the exact architecture of a
 proven individual, ready to train in Python; it is NOT the trained policy.
 Pass `--init` to force this even when a weights file is present.
 
@@ -53,7 +54,7 @@ from safetensors.torch import load_file
 
 class _SeedRng:
     """`fastrand` 2.5's wyrand PRNG — bit-compatible with gras's weight init, so
-    the same `topology_seed` reproduces flodl's initial weights exactly."""
+    the same `topology_seed` reproduces gras's initial weights exactly."""
 
     _MASK = (1 << 64) - 1
     __slots__ = ("state",)
@@ -72,6 +73,29 @@ class _SeedRng:
             x = (self._u64() >> 1) * (1.0 / (1 << 63))
             if x < 1.0:
                 return x
+
+
+def _init_std(fan_in: int) -> float:
+    """The seeded draw's σ.
+
+    Gras's initial weights are variance-matched to the uniform `[-1/√fan_in, 1/√fan_in]`
+    they replaced (a uniform on ±b has σ = b/√3), so only the shape of the start moved.
+    """
+    return 1.0 / math.sqrt(3.0 * max(fan_in, 1))
+
+
+def _trunc_normal(rng: "_SeedRng", std: float) -> float:
+    """One weight: N(0, std) cut at ±2σ — Box–Muller for the normal, rejection for the cut.
+
+    Mirrors `gras::utils::seed::trunc_normal`; the same seeded stream gives the same
+    floats, which is what makes the Python rebuild bit-identical to the Rust build.
+    """
+    while True:
+        u1 = max(rng.f64(), sys.float_info.min)  # never 0, so ln never reaches -inf
+        u2 = rng.f64()
+        z = math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * u2)
+        if abs(z) <= 2.0:
+            return z * std
 
 
 # ── Topology model (mirrors gras's JSON) ────────────────────────────────────
@@ -163,23 +187,23 @@ class GrasNet:
 
     def init_weights(self) -> None:
         """Fill every module with gras's SEEDED initial weights, reproducing
-        flodl's init bit-for-bit. Draw order matches `Network::build`: every node
+        gras's init bit-for-bit. Draw order matches `Network::build`: every node
         layer in node order (weight `[out, in]` then bias), then cross-dim bridges
-        in (target node, port, source) order; each value is
-        `(f64()*2 - 1) / sqrt(in_dim)`."""
+        in (target node, port, source) order; each value is a normal truncated at
+        ±2σ with `σ = 1/sqrt(3 * fan_in)`."""
         rng = _SeedRng(self.topology_seed)
 
-        def uniform(n: int, bound: float) -> list[float]:
-            return [(rng.f64() * 2.0 - 1.0) * bound for _ in range(n)]
+        def draw(n: int, std: float) -> list[float]:
+            return [_trunc_normal(rng, std) for _ in range(n)]
 
         for n in self.nodes:
             ind, outd = self.dims[n.id]
-            bound = 1.0 / math.sqrt(ind)
+            std = _init_std(ind)
             layer = self.layers[f"node{n.id}"]
             layer.weight.data.copy_(
-                torch.tensor([uniform(ind, bound) for _ in range(outd)], dtype=torch.float32)
+                torch.tensor([draw(ind, std) for _ in range(outd)], dtype=torch.float32)
             )
-            layer.bias.data.copy_(torch.tensor(uniform(outd, bound), dtype=torch.float32))
+            layer.bias.data.copy_(torch.tensor(draw(outd, std), dtype=torch.float32))
 
         # Bridges: node asc → port asc → source in connection order (gras's order).
         arrivals: dict[tuple[int, int], int] = {}
@@ -193,16 +217,16 @@ class GrasNet:
                     s = c["from"]["node"]
                     if self.dims[s][1] == self.dims[n.id][0]:
                         continue
-                    bound = 1.0 / math.sqrt(self.dims[s][1])
+                    std = _init_std(self.dims[s][1])
                     layer = self.layers[f"proj{n.id}_{port}_{src_idx}"]
                     layer.weight.data.copy_(
                         torch.tensor(
-                            [uniform(self.dims[s][1], bound) for _ in range(self.dims[n.id][0])],
+                            [draw(self.dims[s][1], std) for _ in range(self.dims[n.id][0])],
                             dtype=torch.float32,
                         )
                     )
                     layer.bias.data.copy_(
-                        torch.tensor(uniform(self.dims[n.id][0], bound), dtype=torch.float32)
+                        torch.tensor(draw(self.dims[n.id][0], std), dtype=torch.float32)
                     )
 
     # ── the forward pass (mirrors gras's Network::forward) ──────────────────

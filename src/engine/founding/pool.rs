@@ -72,11 +72,13 @@ impl SearchPool for CrossoverOpsPool {
     type Choice = CrossoverOp;
     const LABEL: &'static str = "crossover_ops_pool";
     const ACCEPTED: &'static [&'static str] = &[
-        "one_point",
+        "one-point",
         "onepoint",
         "uniform",
-        "one_point_tail",
+        "one-point-tail",
         "onepointtail",
+        // Pre-2.5 spellings still parse; they are not listed, because the recorded form is
+        // hyphenated and a new run should read one spelling.
     ];
 
     fn entries(cfg: &RaceConfig) -> &[String] {

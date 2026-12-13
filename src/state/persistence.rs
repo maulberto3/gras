@@ -32,6 +32,16 @@ pub struct ConfigSnapshot {
     pub crossover_share: f32,
     #[serde(default)]
     pub mutation_share: f32,
+    /// Learning pace (`set_evolution_every_updates`): the shares are dealt per this many UPDATES a
+    /// net gains rather than per clock. `0` = clock-paced — what a header written before the knob
+    /// recorded, and the arithmetic such a run replays.
+    #[serde(default)]
+    pub evolve_every_updates: usize,
+    /// The pace's escape: clocks without a deal before the clock-paced count is dealt anyway.
+    /// `0` = no escape; a header written before the knob reads `0`, and with the pace off it has
+    /// no effect.
+    #[serde(default)]
+    pub evolve_max_wait: usize,
     /// Crossover replacement policy (`"worst"` | `"random"`). Crossover-only —
     /// mutation channel has its own knob, recorded just below.
     pub crossover_cull_policy: String,
@@ -192,6 +202,8 @@ impl ConfigSnapshot {
             checkpoint_every: cfg.run.checkpoint_every,
             crossover_share: cfg.evolution.crossover_share,
             mutation_share: cfg.evolution.mutation_share,
+            evolve_every_updates: cfg.evolution.evolve_every_updates,
+            evolve_max_wait: cfg.evolution.evolve_max_wait,
             crossover_cull_policy: cfg.evolution.crossover_cull_policy.to_string(),
             mutation_cull_policy: cfg.evolution.mutation_cull_policy.to_string(),
             champion_count: cfg.population.champion_count,
@@ -408,6 +420,18 @@ pub struct RunAccounting {
     pub culls_crossover: usize,
     /// Culls that freed a slot for a mutation immigrant.
     pub culls_immigrant: usize,
+    /// Culls whose victim stood INSIDE the champion slice at the moment it was taken — its place
+    /// in the live ranking was `<= champion_count`, so the run would have saved it as a champion
+    /// had it stopped there. The evolution-critical number: every one of these is a top-k net the
+    /// turnover threw away.
+    #[serde(default)]
+    pub champion_culls: usize,
+    /// Crossover-roll share of `champion_culls`.
+    #[serde(default)]
+    pub champion_culls_crossover: usize,
+    /// Mutation-roll share of `champion_culls`.
+    #[serde(default)]
+    pub champion_culls_immigrant: usize,
     /// Crossover roll batch: rolls offered/fired, attempts made, rolls discarded after
     /// retry budget.
     pub crossover_rolls: usize,
@@ -1568,20 +1592,20 @@ mod tests {
 
     /// Both cull channels reach `engine.json` under their OWN key, with the stable snake_case spelling (not `Debug` casing): a header is a record a reader parses, and a…
     #[test]
-    fn config_snapshot_records_both_cull_policies_in_snake_case() {
+    fn config_snapshot_records_both_cull_policies_in_hyphen_case() {
         use crate::engine::config::{CrossCullPolicy, MutationCullPolicy, RaceConfig};
         let mut cfg = RaceConfig::defaults();
         cfg.evolution.crossover_cull_policy = CrossCullPolicy::Random;
         cfg.evolution.mutation_cull_policy = MutationCullPolicy::LeastFitMostUpdates;
         let snap = ConfigSnapshot::from_config(&cfg, None, None);
         assert_eq!(snap.crossover_cull_policy, "random");
-        assert_eq!(snap.mutation_cull_policy, "least_fit_most_updates");
-        // …and the default run records the policy it actually culls with —
-        // `least_fit_most_updates` (the spent arm), the `#[default]` on BOTH channels and the
-        // `defaults()` value.
+        assert_eq!(snap.mutation_cull_policy, "least-fit-most-updates");
+        // …and the default run records the policy each channel ACTUALLY culls with: the spent arm
+        // on crossover (accountability for a net that already had its updates) and the strict
+        // minimum on mutation (an immigrant replaces a random draw, never a leader).
         let dflt = ConfigSnapshot::from_config(&RaceConfig::defaults(), None, None);
-        assert_eq!(dflt.mutation_cull_policy, "least_fit_most_updates");
-        assert_eq!(dflt.crossover_cull_policy, "least_fit_most_updates");
+        assert_eq!(dflt.mutation_cull_policy, "least-fit");
+        assert_eq!(dflt.crossover_cull_policy, "least-fit-most-updates");
     }
 
     /// The tombstone's mean was renamed (`final_smoothed_fitness` → `final_fitness_mean`); every file written before the rename must still load, or the seeding path silently…

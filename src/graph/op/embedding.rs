@@ -44,8 +44,8 @@ impl EmbeddingBody {
 
     /// Build a table from flat values already drawn elsewhere (the layer inventory).
     ///
-    /// eli5: the drawing code hands `vocab·dim` numbers in `[-1, 1]`; scaling them
-    /// by `1/√vocab` keeps the initial activation the same size as the `Linear`
+    /// eli5: the drawing code hands `vocab·dim` unit-scale normal draws; scaling them
+    /// by `init_std(vocab)` keeps the initial activation the same size as the `Linear`
     /// this body replaces.
     pub fn from_values(
         vals: &[f64],
@@ -61,9 +61,9 @@ impl EmbeddingBody {
                 vals.len()
             )));
         }
-        let bound = 1.0 / (vocab as f64).sqrt();
+        let std = crate::utils::seed::init_std(vocab);
         let shape = [vocab as i64, dim as i64];
-        let weighted: Vec<f64> = vals[..n].iter().map(|v| v * bound).collect();
+        let weighted: Vec<f64> = vals[..n].iter().map(|v| v * std).collect();
         let t = match dtype {
             DType::Float64 => Tensor::from_f64(&weighted, &shape, device)?,
             _ => {
@@ -84,16 +84,18 @@ impl EmbeddingBody {
     /// blueprint always rebuilds the same weights.
     pub fn seed_from(&mut self, rng: &mut fastrand::Rng) -> flodl::tensor::Result<()> {
         let n = self.vocab * self.dim;
-        let bound = 1.0 / (self.vocab as f64).sqrt();
+        let std = crate::utils::seed::init_std(self.vocab);
         let data = self.table.variable.data();
         let (device, dtype) = (data.device(), data.dtype());
         let shape = [self.vocab as i64, self.dim as i64];
         let t = if dtype == DType::Float64 {
-            let vals: Vec<f64> = (0..n).map(|_| (rng.f64() * 2.0 - 1.0) * bound).collect();
+            let vals: Vec<f64> = (0..n)
+                .map(|_| crate::utils::seed::trunc_normal(rng, std))
+                .collect();
             Tensor::from_f64(&vals, &shape, device)?
         } else {
             let vals: Vec<f32> = (0..n)
-                .map(|_| ((rng.f64() * 2.0 - 1.0) * bound) as f32)
+                .map(|_| crate::utils::seed::trunc_normal(rng, std) as f32)
                 .collect();
             tensor_at(&vals, &shape, device, dtype)?
         };

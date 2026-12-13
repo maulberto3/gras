@@ -123,6 +123,19 @@ pub struct CoreEngine {
     /// Set once, at the first evolve clock, when the initial population
     /// counted into `accounting` (see the evolve phase).
     pub(crate) initial_population_counted: bool,
+    /// LEARNING PACE (`config.evolution.evolve_every_updates`): the median `U` the field had
+    /// when the last rolls were dealt, the debit side of `rolls ∝ Δmedian_U / d`.
+    pub(crate) pace_last_deal_u: f32,
+    /// The fraction of a roll the pace has accrued but not dealt, per channel — so a slow
+    /// trainer is not rounded to "nothing ever" at low shares.
+    pub(crate) pace_carry_cross: f32,
+    pub(crate) pace_carry_mut: f32,
+    /// The clock the last rolls were dealt at (the `evolve_max_wait` escape reads it).
+    pub(crate) pace_last_deal_clock: usize,
+    /// THIS clock's dealt roll budget, recorded when the clock deals so the reporting layer
+    /// (rollup lines, stop card, the `←` cull marks) reads the SAME numbers the loop ran.
+    /// `None` = pace off, and `rolls_at` stays the pure share arithmetic.
+    pub(crate) clock_rolls: Option<(usize, usize)>,
     /// Children born per step clock — disambiguates same-clock siblings across
     /// evolution rounds, so same-clock children derive distinct seeds.
     pub(crate) children_born_at_clock: HashMap<usize, usize>,
@@ -205,6 +218,11 @@ impl CoreEngine {
             culls: 0,
             accounting: crate::state::RunAccounting::default(),
             initial_population_counted: false,
+            pace_last_deal_u: 0.0,
+            pace_carry_cross: 0.0,
+            pace_carry_mut: 0.0,
+            pace_last_deal_clock: 0,
+            clock_rolls: None,
             children_born_at_clock: HashMap::new(),
             minimal_prev_means: None,
             history_csv_buffer: String::new(),
@@ -677,6 +695,11 @@ impl CoreEngine {
             culls: 0,
             accounting: crate::state::RunAccounting::default(),
             initial_population_counted: false,
+            pace_last_deal_u: 0.0,
+            pace_carry_cross: 0.0,
+            pace_carry_mut: 0.0,
+            pace_last_deal_clock: 0,
+            clock_rolls: None,
             children_born_at_clock: HashMap::new(),
             step_evolve: StepEvolve::default(),
             step_rl: RlVolume::default(),
@@ -861,10 +884,10 @@ impl CoreEngine {
                 .map(|ops| {
                     ops.iter()
                         .map(|o| match o {
-                            crate::evolution::crossover::CrossoverOp::OnePoint => "one_point",
+                            crate::evolution::crossover::CrossoverOp::OnePoint => "one-point",
                             crate::evolution::crossover::CrossoverOp::Uniform => "uniform",
                             crate::evolution::crossover::CrossoverOp::OnePointTail => {
-                                "one_point_tail"
+                                "one-point-tail"
                             }
                         })
                         .collect::<Vec<&str>>()
@@ -925,8 +948,9 @@ impl CoreEngine {
                     "crossover_turnover".to_string(),
                     if self.config.evolution.crossover_share > 0.0 {
                         format!(
-                            "{}% of pop per clock ({} roll(s))",
+                            "{}{} ({} roll(s))",
                             fmt_cfg(self.config.evolution.crossover_share * 100.0),
+                            self.pace_unit_cell(),
                             self.rolls_at(RollKind::Crossover)
                         )
                     } else {
@@ -937,8 +961,9 @@ impl CoreEngine {
                     "mutate_turnover".to_string(),
                     if self.config.evolution.mutation_share > 0.0 {
                         format!(
-                            "{}% of pop per clock ({} roll(s))",
+                            "{}{} ({} roll(s))",
                             fmt_cfg(self.config.evolution.mutation_share * 100.0),
+                            self.pace_unit_cell(),
                             self.rolls_at(RollKind::Mutation)
                         )
                     } else {
@@ -1079,6 +1104,11 @@ impl CoreEngine {
                 (
                     "counts".to_string(),
                     "ran = ticketed + crown · ticketed = won + exempt · graded = won + idled · live = ran + held back · expected = graded × avg ticket chance, drawn = won · ★ = champion rank + seat term"
+                        .to_string(),
+                ),
+                (
+                    "glyphs".to_string(),
+                    "← the net this channel's cull takes next (crossover before mutation, so the two never name the same row) · ★ on the RANK cell = inside the champion slice, on fit = saved as a champion · ↑/↓ the window centre's direction, read in the run's own metric direction (↑ = getting better) · → the net the next ticket draw pays most · e = ran without a ticket (shield) · b = still inside its cull shield · r<n> = recovery retries spent · n = no update yet · ⏱ = the learning pace dealt no roll this clock, so ← names the NEXT deal's net · ⚠ = a champion-rank cull already happened"
                         .to_string(),
                 ),
                 (
@@ -1233,8 +1263,10 @@ impl CoreEngine {
                 let mut mutate_fired = 0usize;
                 let culls_before = self.culls;
                 // A share supersedes the fixed rolls; `0.0` keeps the pre-knob path bit for bit.
-                let cross_total = self.rolls_at(RollKind::Crossover);
-                let mutate_total = self.rolls_at(RollKind::Mutation);
+                // A LEARNING PACE (`evolve_every_updates`) deals that share per UPDATES the field
+                // gained, not per clock — `deal_rolls` records the budget so every later read of
+                // `rolls_at` in this clock (rollup, card, `←` marks) sees the same numbers.
+                let (cross_total, mutate_total) = self.deal_rolls(clock);
                 // The cull shield is a POPULATION-level fact: when nobody is cull-eligible,
                 // roll would be spent for nothing — say it once. Derived draws shift no later roll.
                 let evolve_allowed = self.evolution_allowed(clock);
