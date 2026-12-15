@@ -87,6 +87,7 @@ examples/main.rs
 !/examples/transformer.rs
 !/examples/parallel_scope.rs
 !/examples/python/
+!/examples/keep_training.rs
 
 # ── Test artifacts ─────────────────────────────────
 tarpaulin-report.html
