@@ -11,6 +11,25 @@
 //! `[V, 32]` embedding table reading token ids. `--body-pool linear` restores the
 //! historical dense body (one character at a time, no context), and `--emb 0`
 //! restores one-hot rows.
+//!
+//! The same flags restrict the search to one shape of net, so the race evolves
+//! only over that family (`--help` prints both recipes at the end):
+//!
+//! ```text
+//! # Short fat nets: few nodes, wide layers, every node reads the raw input.
+//! cargo run --release --example transformer -- \
+//!   --hidden-min 2 --hidden-max 4 \
+//!   --hidden-dim-min 96 --hidden-dim-max 160 --hidden-dim-stride 16 \
+//!   --inputs-min 1 --inputs-max 2 --outputs-min 2 --outputs-max 3 \
+//!   --input-reach-min 1.0 --input-reach-max 1.0
+//!
+//! # Long thin nets: many nodes, narrow layers, hidden nodes chained together.
+//! cargo run --release --example transformer -- \
+//!   --hidden-min 12 --hidden-max 20 \
+//!   --hidden-dim-min 16 --hidden-dim-max 32 --hidden-dim-stride 16 \
+//!   --inputs-min 1 --inputs-max 1 --outputs-min 1 --outputs-max 1 \
+//!   --input-reach-min 0.0 --input-reach-max 0.1
+//! ```
 
 // eli5: the shared CLI module carries helpers the other example uses; this one
 // only needs its structs. Allow the unused-fn warning instead of forking the file.
@@ -72,11 +91,28 @@ const DEFAULT_STOP_ACCURACY: f32 = 0.5;
 /// ranking score is not evidence the loss stopped falling, so the race runs to `--max-steps`.
 const DEFAULT_STOP_PATIENCE: usize = 0;
 
+/// Two shapes the same flags can pin, shown at the end of `--help`.
+const SHAPE_RECIPES: &str = "\
+Shape recipes (restrict the race to one family of net):
+  Short fat  — few nodes, wide layers, every node reads the raw input:
+    cargo run --release --example transformer -- \
+      --hidden-min 2 --hidden-max 4 \
+      --hidden-dim-min 96 --hidden-dim-max 160 --hidden-dim-stride 16 \
+      --inputs-min 1 --inputs-max 2 --outputs-min 2 --outputs-max 3 \
+      --input-reach-min 1.0 --input-reach-max 1.0
+  Long thin  — many nodes, narrow layers, hidden nodes chained together:
+    cargo run --release --example transformer -- \
+      --hidden-min 12 --hidden-max 20 \
+      --hidden-dim-min 16 --hidden-dim-max 32 --hidden-dim-stride 16 \
+      --inputs-min 1 --inputs-max 1 --outputs-min 1 --outputs-max 1 \
+      --input-reach-min 0.0 --input-reach-max 0.1";
+
 /// Every knob the run has; each flag carries the value this example runs with.
 #[derive(clap::Parser, Debug)]
 #[command(
     name = "transformer",
     about = "Language-model race over a cached corpus: every knob is a flag, each carrying the value the run uses.",
+    after_help = SHAPE_RECIPES,
     term_width = 200,
     next_line_help = false
 )]

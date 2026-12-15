@@ -17,6 +17,8 @@
 //! builds a fresh net, so the net is created and dropped on one thread. This is
 //! also a forward-only demo: the engine's Adam state is not part of these
 //! artifacts, so it cannot use this exact path for a training step.
+//!
+//! Run: `cargo run --release --example parallel_scope`
 
 use gras::flodl::tensor::Result as TensorResult;
 use gras::prelude::*;
