@@ -1,6 +1,6 @@
 [package]
 name = "gras-py"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 description = "Python bindings for gras (PyO3 extension module `gras._core`)"
 license = "MIT"
@@ -19,7 +19,7 @@ crate-type = ["cdylib"]
 cuda = ["gras/cuda"]
 
 [dependencies]
-gras = { path = "..", version = "=2.4.0" }
+gras = { path = "..", version = "=2.5.0" }
 # 0.30 is the first line that accepts Python 3.14 interpreters. `abi3-py312`
 # builds ONE wheel for every CPython >= 3.12 (`_core.abi3.so`) instead of one
 # per interpreter version — the stable C ABI, which PyO3 supports here because

@@ -2,6 +2,7 @@
 
 //! CartPole — the RL example: a pure-Rust `Env`, the crate's REINFORCE trainer, a reported fitness.
 //! Sections: 1 environment, 2 trainer, 3 stop rule, 4 `main()`; **match** = episode, **turn** = env step.
+//! Run: `cargo run --release --example cartpole` (`--help` prints example variations at the end).
 
 mod common;
 
@@ -270,11 +271,22 @@ const MATCHES_PER_STEP: usize = 1;
 /// resolves fitness more finely and multiplies both turns and step time.
 const EVAL_MATCHES_PER_STEP: usize = 5;
 
+/// Example commands shown at the end of `--help`.
+const EXAMPLE_COMMANDS: &str = "\
+Example commands:
+  Default race (survive 400 steps):
+    cargo run --release --example cartpole
+  Memory + sampled policy, ranked on return:
+    cargo run --release --example cartpole -- --obs-memory ema --signal return --action-rule softmax --eval-action-rule softmax
+  Deep, narrow search (many nodes, narrow layers, hidden chained):
+    cargo run --release --example cartpole -- --hidden-min 8 --hidden-max 20 --hidden-dim-min 16 --hidden-dim-max 32 --hidden-dim-stride 2 --inputs-min 1 --inputs-max 2 --outputs-min 1 --outputs-max 2 --input-reach-min 0.0 --input-reach-max 0.1";
+
 /// Every knob the run has; each flag carries its own default, and `--help` lists them all.
 #[derive(clap::Parser, Debug)]
 #[command(
     name = "cartpole",
     about = "CartPole RL race: every engine knob is a flag, each one carrying the value the run uses.",
+    after_help = EXAMPLE_COMMANDS,
     // Help starts on the flag's own row (`next_line_help = false`) and wraps at a MEDIUM
     // width — about the `--drift` row — instead of running to whatever the terminal is.
     term_width = 200,

@@ -4,6 +4,7 @@
 //! Sections: 1 data, 2 trainer, 3 stop rule, 4 `main()`; **match** = batch, **turn** = net's step.
 //! It reads the binary dataset at `data/mnist` (`train/` + `test/`); `--synthetic` opts into
 //! random-label smoke data, and without a dataset the run REFUSES instead of faking one.
+//! Run: `cargo run --release --example mnist` (`--help` prints example variations at the end).
 
 mod common;
 
@@ -343,11 +344,24 @@ const RUN_NAME: &str = "mnist";
 /// deliberately exploring the anti-plateau jitter.
 const DEFAULT_CHALLENGE_PROB: f32 = 0.0;
 
+/// Example commands shown at the end of `--help`.
+const EXAMPLE_COMMANDS: &str = "\
+Example commands:
+  Real MNIST race (default data/mnist):
+    cargo run --release --example mnist
+  Random-label smoke test, no download:
+    cargo run --release --example mnist -- --synthetic --data-dir data/mnist-smoke --max-steps 30
+  Short, wide search (few nodes, wide layers, full raw-input reach):
+    cargo run --release --example mnist -- --hidden-min 2 --hidden-max 4 --hidden-dim-min 64 --hidden-dim-max 128 --hidden-dim-stride 32 --inputs-min 1 --inputs-max 2 --outputs-min 2 --outputs-max 3 --input-reach-min 1.0 --input-reach-max 1.0
+  Long, thin search (many nodes, narrow layers, hidden chained):
+    cargo run --release --example mnist -- --hidden-min 10 --hidden-max 15 --hidden-dim-min 16 --hidden-dim-max 32 --hidden-dim-stride 16 --inputs-min 1 --inputs-max 1 --outputs-min 1 --outputs-max 1 --input-reach-min 0.0 --input-reach-max 0.1";
+
 /// Every knob the run has; each flag carries its own default, and `--help` lists them all.
 #[derive(clap::Parser, Debug)]
 #[command(
     name = "mnist",
     about = "MNIST tabular race: every engine knob is a flag, each one carrying the value the run uses.",
+    after_help = EXAMPLE_COMMANDS,
     // Help starts on the flag's own row (`next_line_help = false`) and wraps at a MEDIUM
     // width — about the `--drift` row — instead of running to whatever the terminal is.
     term_width = 200,
