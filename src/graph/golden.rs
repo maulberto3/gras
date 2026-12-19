@@ -104,16 +104,27 @@ fn golden_weight_bits_are_frozen() {
     assert_eq!(bits_hash(&weights), GOLDEN_WEIGHT_HASH);
 }
 
-/// One forward sweep's output bits. This is the row that catches a body swap
+/// One forward sweep's outputs. This is the row that catches a body swap
 /// which "looks right" but computes a different Linear.
+///
+/// eli5: weights and the genome stay exact hashes, but the forward pass is
+/// compared with a small tolerance. Different CPUs and libtorch threading can
+/// add the same float numbers in a slightly different order, which moves the
+/// last bit. A real arithmetic change moves the values much more than this.
 #[test]
-fn golden_forward_bits_are_frozen() {
+fn golden_forward_values_are_frozen() {
     let graph = golden_graph();
     let net = Network::build(&graph, Device::CPU).expect("the golden genome builds");
     let out = net.forward(&golden_input()).expect("golden input forwards");
     assert_eq!(out.data().shape(), &[4, 1]);
     let values = out.data().to_f32_vec().expect("output reads back");
-    assert_eq!(bits_hash(&values), GOLDEN_FORWARD_HASH);
+    assert_eq!(values.len(), GOLDEN_FORWARD_VALUES.len());
+    for (i, (got, want)) in values.iter().zip(GOLDEN_FORWARD_VALUES).enumerate() {
+        assert!(
+            (got - want).abs() <= GOLDEN_FORWARD_TOL,
+            "output {i}: got {got}, want {want} (tolerance {GOLDEN_FORWARD_TOL})"
+        );
+    }
 }
 
 /// The `nets/<hash>.json` path: a saved blueprint reloaded from disk must be
@@ -240,7 +251,9 @@ const GOLDEN_PARAM_TENSORS: usize = 6;
 /// uniform to a ±2σ truncated normal (see `utils::seed::trunc_normal`) — the draw's SHAPE
 /// changed, deliberately, and every number below it moved with it.
 const GOLDEN_WEIGHT_HASH: u64 = 7_917_290_579_990_620_155;
-/// Hash of the `[4, 1]` forward output.
-const GOLDEN_FORWARD_HASH: u64 = 12_875_980_428_300_284_400;
+/// Expected `[4, 1]` forward output values, in row order.
+const GOLDEN_FORWARD_VALUES: [f32; 4] = [0.161_235_1, -0.233_188_93, -0.035_976_91, -0.070_834_555];
+/// Forward outputs may move by a few float rounding steps across CPUs/runners.
+const GOLDEN_FORWARD_TOL: f32 = 1e-5;
 /// Attention genome: `4·4²+4·4` in the middle node instead of `4²+4`.
 const GOLDEN_ATTN_PARAMS: usize = 120;
