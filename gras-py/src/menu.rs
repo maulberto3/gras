@@ -51,24 +51,32 @@ pub(crate) const STANDARDIZE_OPS: [&str; 5] = [
 /// `crossover_ops_pool`: the mixing methods a crossover attempt can draw.
 pub(crate) const CROSSOVER_OPS: [&str; 2] = ["one_point", "uniform"];
 
-/// `crossover_cull_policy`: who a surviving crossover child evicts. `least_fit_most_updates` is the evidence-based twin of `most_tickets`: the lowest-fitness…
-pub(crate) const CROSSOVER_CULLS: [&str; 4] = [
+/// `crossover_cull_policy`: who a surviving crossover child evicts. `least_fit_most_updates` is the evidence-based twin of `most_tickets_prob`: the lowest-fitness…
+pub(crate) const CROSSOVER_CULLS: [&str; 8] = [
     "least_fit",
+    "most_fit",
+    "fitness",
+    "inverse_fitness",
     "random",
-    "most_tickets",
+    "most_tickets_prob",
     "least_fit_most_updates",
+    "most_fit_least_updates",
 ];
 
-/// `mutation_cull_policy`: who a firing mutation roll evicts. `most_tickets` and `least_fit_most_updates` are the same two lottery selectors the crossover…
-pub(crate) const MUTATION_CULLS: [&str; 4] = [
+/// `mutation_cull_policy`: who a firing mutation roll evicts. `most_tickets_prob` and `least_fit_most_updates` are the same two lottery selectors the crossover…
+pub(crate) const MUTATION_CULLS: [&str; 8] = [
     "least_fit",
+    "most_fit",
+    "fitness",
+    "inverse_fitness",
     "random",
-    "most_tickets",
+    "most_tickets_prob",
     "least_fit_most_updates",
+    "most_fit_least_updates",
 ];
 
 /// `crossover_selection`: how a crossover attempt draws its parents.
-pub(crate) const SELECTION_METHODS: [&str; 2] = ["roulette", "tournament"];
+pub(crate) const SELECTION_METHODS: [&str; 3] = ["roulette-updates", "roulette", "tournament"];
 
 /// `feature_split`: how the Input node's per-port feature masks are drawn.
 pub(crate) const FEATURE_SPLITS: [&str; 4] = ["full", "random", "exclusive", "chunks"];

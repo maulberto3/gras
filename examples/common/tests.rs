@@ -27,6 +27,28 @@ struct Cli {
 
 /// The config `engine_config` builds from a real CLI parse, with the dims the example
 /// would add on its own half.
+/// The default parent draw is the new fitness × updates roulette, and the flag reaches the config.
+#[test]
+fn roulette_updates_is_the_example_selection_default() {
+    use gras::SelectionMethod;
+    assert_eq!(
+        config_from(&[]).evolution.crossover_selection,
+        SelectionMethod::RouletteUpdates
+    );
+    assert_eq!(
+        config_from(&["--crossover-selection", "roulette-updates"])
+            .evolution
+            .crossover_selection,
+        SelectionMethod::RouletteUpdates
+    );
+    assert_eq!(
+        config_from(&["--crossover-selection", "roulette"])
+            .evolution
+            .crossover_selection,
+        SelectionMethod::Roulette
+    );
+}
+
 fn config_from(args: &[&str]) -> RaceConfig {
     let cli = Cli::try_parse_from(std::iter::once(&"t").chain(args)).expect("the CLI must parse");
     engine_config(rl_race_config_builder(), &cli.engine, LogLevel::Summ)
@@ -48,6 +70,7 @@ fn every_engine_flag_reaches_the_built_config() {
         "123",
         "--checkpoint-every",
         "9",
+        "--batch-resample",
         "--precision",
         "bf16",
         // Tickets
@@ -55,8 +78,11 @@ fn every_engine_flag_reaches_the_built_config() {
         "0.11",
         "--ticket-p-max",
         "0.22",
+        "--ticket-max",
+        "0.33",
         "--learn-only",
         // Culling & recovery
+        "--shield-rank-one",
         "--recovery-retries",
         "3",
         "--recovery-tol",
@@ -76,8 +102,8 @@ fn every_engine_flag_reaches_the_built_config() {
         // The pace the two turnovers are read at
         "--evolve-every-updates",
         "3",
-        "--evolve-max-wait",
-        "4",
+        "--evolve-every-fitness",
+        "0.25",
         // Search space (`--hidden-min` and the other node-count MINs are the examples' own
         // fields, declared beside their MAX, so they are not reachable from here)
         "--hidden-dim-min",
@@ -125,15 +151,19 @@ fn every_engine_flag_reaches_the_built_config() {
     assert!(cfg.run.save_weights_at_stop);
 
     // Population
+    assert!(cfg.population.shield_rank_one);
     assert_eq!(cfg.population.pop_size, 7);
     assert_eq!(cfg.population.champion_count, 2);
     assert_eq!(cfg.population.recovery_retries, 3);
     assert_eq!(cfg.population.recovery_tolerance, 0.5);
     assert!(!cfg.population.recovery_same_seed);
 
+    assert!(cfg.run.batch_resample, "`--batch-resample` alone must mean ON");
+
     // Lottery
     assert_eq!(cfg.lottery.train_merit_p_min, 0.11);
     assert_eq!(cfg.lottery.train_merit_p_max, 0.22);
+    assert_eq!(cfg.lottery.train_ticket_max, 0.33);
     assert!(
         cfg.lottery.train_merit_learn_only,
         "`--learn-only` alone must mean ON"
@@ -149,9 +179,9 @@ fn every_engine_flag_reaches_the_built_config() {
     assert_eq!(
         (
             cfg.evolution.evolve_every_updates,
-            cfg.evolution.evolve_max_wait
+            cfg.evolution.evolve_every_fitness
         ),
-        (3, 4),
+        (3, 0.25),
         "the pace flags must reach the config, not just the CLI"
     );
 
@@ -313,4 +343,13 @@ fn inheritance_is_off_unless_the_flag_is_given() {
     let cfg = config_from(&[]);
     assert!(!cfg.run.champion_previous_load);
     assert_eq!(cfg.run.champion_previous_dir, None);
+}
+
+/// The examples cap tickets at a quarter of the graded field unless `--ticket-max` says otherwise,
+/// and draw fresh random batches each clock unless `--batch-resample false` is passed.
+#[test]
+fn examples_default_the_ticket_cap_to_a_quarter() {
+    let cfg = config_from(&[]);
+    assert_eq!(cfg.lottery.train_ticket_max, 0.25);
+    assert!(cfg.run.batch_resample);
 }

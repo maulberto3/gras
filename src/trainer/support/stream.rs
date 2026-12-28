@@ -232,6 +232,10 @@ pub struct BatchStream {
     train_classes: Option<Vec<Vec<i64>>>,
     /// Per-class row indices (eval), when the targets are one-hot.
     eval_classes: Option<Vec<Vec<i64>>>,
+    /// FRESH SAMPLE per clock (`set_batch_resample`): each clock draws its train batch from
+    /// the pool with replacement, seeded by `(run_seed, step, attempt)`, instead of walking
+    /// one shuffled permutation round-robin. Default `false` = the historical window walk.
+    batch_resample: bool,
 }
 
 impl BatchStream {
@@ -247,7 +251,17 @@ impl BatchStream {
             eval_pool: split.eval,
             train_classes: None,
             eval_classes: None,
+            batch_resample: false,
         }
+    }
+
+    /// FRESH SAMPLE per clock (`set_batch_resample`): draw the train batch at random from the
+    /// pool every clock (with replacement), so a run sees rows from random places each time
+    /// instead of walking a fixed shuffled order. Still a pure function of
+    /// `(run_seed, step, attempt)` — a resume replays the same batches.
+    pub fn with_batch_resample(mut self, on: bool) -> Self {
+        self.batch_resample = on;
+        self
     }
 
     /// Make every later batch class-proportionate when `dataset`'s targets are
@@ -342,6 +356,47 @@ impl BatchStream {
         step: u64,
         attempt: u64,
     ) -> Result<(Tensor, Tensor)> {
+        if self.batch_resample {
+            let seed = derive_seed(
+                self.run_seed ^ (attempt as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                step as usize,
+            );
+            let mut rng = fastrand::Rng::with_seed(seed);
+            if let Some(groups) = &self.train_classes {
+                let counts: Vec<usize> = groups.iter().map(|g| g.len()).collect();
+                let quotas = class_quotas(&counts, self.batch_size);
+                let mut indices: Vec<i64> = Vec::with_capacity(self.batch_size);
+                for (g, take) in groups.iter().zip(quotas) {
+                    if g.is_empty() {
+                        continue;
+                    }
+                    for _ in 0..take {
+                        indices.push(g[rng.usize(0..g.len())]);
+                    }
+                }
+                // Fill any quota lost to an empty class, then shuffle the row order so class
+                // order cannot shape the batch.
+                let nonempty: Vec<&Vec<i64>> =
+                    groups.iter().filter(|g| !g.is_empty()).collect();
+                while indices.len() < self.batch_size && !nonempty.is_empty() {
+                    let g = nonempty[rng.usize(0..nonempty.len())];
+                    indices.push(g[rng.usize(0..g.len())]);
+                }
+                for i in (1..indices.len()).rev() {
+                    let j = rng.usize(0..=i);
+                    indices.swap(i, j);
+                }
+                return Self::gather(dataset, &indices);
+            }
+            let n = self.train_pool.len();
+            if n == 0 {
+                return Self::gather(dataset, &[]);
+            }
+            let indices: Vec<i64> = (0..self.batch_size)
+                .map(|_| self.train_pool[rng.usize(0..n)])
+                .collect();
+            return Self::gather(dataset, &indices);
+        }
         if let Some(groups) = &self.train_classes {
             // Per era: a NEW per-class shuffle, walked from its top — same rule as the
             // eval permutation below, so both sides rotate on the checkpoint boundary.
@@ -555,6 +610,48 @@ mod tests {
             x6.to_f32_vec().unwrap(),
             "step 6 wraps to the lap-1 start"
         );
+    }
+
+    /// FRESH SAMPLE (`with_batch_resample(true)`): each clock draws a new random batch from the
+    /// train pool, the same `(seed, step, attempt)` replays it, and a retry differs.
+    #[test]
+    fn resample_draws_a_fresh_random_batch_each_clock() {
+        let ds = small_dataset();
+        let mk = || {
+            BatchStream::new(99, 8, PoolSplit::of(&ds, 0.25, 99)).with_batch_resample(true)
+        };
+        let s = mk();
+        let rows = |step: u64, attempt: u64| {
+            let (x, _) = s.train_batch_at(&ds, step, attempt).unwrap();
+            x.to_f32_vec().unwrap()
+        };
+        let (a, b, c) = (rows(5, 0), rows(6, 0), rows(7, 0));
+        assert_ne!(a, b, "consecutive clocks draw different batches");
+        assert_ne!(b, c, "consecutive clocks draw different batches");
+        assert_eq!(a, rows(5, 0), "the same (step, attempt) replays exactly");
+        assert_eq!(a, mk().train_batch(&ds, 5).unwrap().0.to_f32_vec().unwrap());
+        assert_ne!(a, rows(5, 1), "a retry draws its own fresh batch");
+        // With replacement: across a long run the same row can appear twice in a batch,
+        // and no era boundary pins the walk to the pool order.
+        let mut seen_same = false;
+        for step in 0..64u64 {
+            let (x, _) = s.train_batch(&ds, step).unwrap();
+            let vals = x.to_f32_vec().unwrap();
+            let row_len = vals.len() / 8;
+            let batch_rows: Vec<Vec<f32>> = vals
+                .chunks_exact(row_len)
+                .map(|r| r.to_vec())
+                .collect();
+            if batch_rows
+                .iter()
+                .enumerate()
+                .any(|(i, r)| batch_rows[..i].iter().any(|o| o == r))
+            {
+                seen_same = true;
+                break;
+            }
+        }
+        assert!(seen_same, "resampling draws with replacement");
     }
 
     /// `0` is a real cadence, not a clamp: the eval permutation must stay frozen

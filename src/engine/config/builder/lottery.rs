@@ -1,7 +1,9 @@
 //! Builder setters for the training lottery: band, legs and learn-only gate.
 
 use super::RaceConfigBuilder;
-use crate::engine::config::{DEFAULT_TRAIN_MERIT_P_MAX, DEFAULT_TRAIN_MERIT_P_MIN, TrainTicket};
+use crate::engine::config::{
+    DEFAULT_TRAIN_MERIT_P_MAX, DEFAULT_TRAIN_MERIT_P_MIN, DEFAULT_TRAIN_TICKET_MAX, TrainTicket,
+};
 
 impl RaceConfigBuilder {
     /// Lottery floor `p_min`: the worst net's chance of a ticket each clock.
@@ -21,6 +23,18 @@ impl RaceConfigBuilder {
             p_max.clamp(0.0, 1.0)
         } else {
             DEFAULT_TRAIN_MERIT_P_MAX
+        };
+        self
+    }
+
+    /// TICKET CAP `ticket_max`: the largest share of the graded field that may win a ticket in
+    /// one clock (default `1.0` = no cap). The band still grades every net; the cap trims the
+    /// overflow to the highest-chance winners.
+    pub fn set_train_ticket_max(mut self, share: f32) -> Self {
+        self.cfg.lottery.train_ticket_max = if share.is_finite() {
+            share.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_TRAIN_TICKET_MAX
         };
         self
     }

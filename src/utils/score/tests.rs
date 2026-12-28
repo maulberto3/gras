@@ -242,6 +242,68 @@ fn weighted_nll_counts_each_gold_token_by_its_weight() {
     );
 }
 
+/// Position weights stay mean-ONE and move from flat at 0 to a linear ramp at
+/// 1: the last position is `time` times the first, with intermediate blends
+/// between them.
+#[test]
+fn position_weights_are_mean_one_and_blend_from_uniform_to_linear() {
+    assert_eq!(position_weights(4, 0.0), vec![1.0; 4]);
+    let ramp = position_weights(4, 1.0);
+    assert!((ramp.iter().sum::<f32>() / 4.0 - 1.0).abs() < 1e-6);
+    assert!((ramp[3] / ramp[0] - 4.0).abs() < 1e-5, "{ramp:?}");
+    let half = position_weights(4, 0.5);
+    assert!((half.iter().sum::<f32>() / 4.0 - 1.0).abs() < 1e-6);
+    assert!(half[3] > half[0], "later positions weigh more: {half:?}");
+    assert!(half[3] < ramp[3], "a blend stays below the full ramp");
+    assert!(position_weights(0, 0.5).is_empty());
+    assert_eq!(position_weights(3, f32::NAN), vec![1.0; 3]);
+}
+
+/// Position weighting with blend 0 is the plain NLL; a positive blend makes the
+/// later (more contextual) position count more when its loss is larger.
+#[test]
+fn position_weighted_nll_is_plain_at_zero_and_weights_later_positions_more() {
+    let pred = var(&[0.0, 0.0, 1.0, 0.0], &[1, 2, 2]);
+    let target = ids(&[0, 1], &[1, 2]);
+    let ln2 = 2.0f32.ln();
+    let lne = (1.0 + std::f32::consts::E).ln();
+    let plain = next_token_nll(&pred, &target).unwrap();
+    let zero = next_token_position_nll_loss(&pred, &target, 0.0)
+        .unwrap()
+        .data()
+        .item()
+        .unwrap() as f32;
+    assert!((zero - plain).abs() < 1e-5, "plain {plain}, zero {zero}");
+    // T=2, blend 0.5: weights are 5/6 and 7/6 (mean 1).
+    let expected = (5.0 / 6.0 * ln2 + 7.0 / 6.0 * lne) / 2.0;
+    let got = next_token_position_nll_loss(&pred, &target, 0.5)
+        .unwrap()
+        .data()
+        .item()
+        .unwrap() as f32;
+    assert!(got > plain, "later position has the larger loss: {got} vs {plain}");
+    assert!((got - expected).abs() < 1e-5, "expected {expected}, got {got}");
+}
+
+/// Token-frequency and position weights multiply per position and share one
+/// normalisation, so rare-token balancing is not undone by context blending.
+#[test]
+fn weighted_nll_with_position_multiplies_both_weights() {
+    let pred = var(&[0.0, 0.0, 1.0, 0.0], &[1, 2, 2]);
+    let target = ids(&[0, 1], &[1, 2]);
+    let ln2 = 2.0f32.ln();
+    let lne = (1.0 + std::f32::consts::E).ln();
+    let w0 = 1.0 * 5.0 / 6.0;
+    let w1 = 3.0 * 7.0 / 6.0;
+    let expected = (w0 * ln2 + w1 * lne) / (w0 + w1);
+    let got = next_token_weighted_nll_loss_with_position(&pred, &target, &[1.0, 3.0], 0.5)
+        .unwrap()
+        .data()
+        .item()
+        .unwrap() as f32;
+    assert!((got - expected).abs() < 1e-5, "expected {expected}, got {got}");
+}
+
 #[test]
 fn auroc_on_one_class_says_the_exam_cannot_tell() {
     // Every target row positive: no negative pair exists, so 0.5 (never NaN).

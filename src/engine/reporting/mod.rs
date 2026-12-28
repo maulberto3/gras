@@ -576,6 +576,7 @@ impl CoreEngine {
             legs: self.config.lottery.train_ticket,
             cross_cull: self.config.evolution.crossover_cull_policy,
             mut_cull: self.config.evolution.mutation_cull_policy,
+            shield_rank_one: self.config.population.shield_rank_one,
             p_min: self.train_merit_p_min(),
             p_max: self.train_merit_p_max(),
             tilt: self.lottery_tilt(),
@@ -836,8 +837,10 @@ impl CoreEngine {
     }
 
     /// One channel's cull score `V` for one net — the SAME three-branch number the cell prints,
-    /// so the arrow and the number beside it can never disagree. `None` = this channel does not
-    /// score the net (`random` arm, or not graded: no reading, born shield, lottery off).
+    /// so the arrow and the number beside it can never disagree. For the fitness-draw arms the
+    /// cell is the net's draw probability `P` (weight over the field's total weight), computed by
+    /// the selector's own weights. `None` = this channel does not score the net (`random` arm, or
+    /// not graded: no reading, born shield, lottery off).
     fn cull_v(
         &self,
         channel: CullChannel,
@@ -846,29 +849,54 @@ impl CoreEngine {
         score: Option<f32>,
     ) -> Option<f32> {
         use crate::engine::config::{CrossCullPolicy, MutationCullPolicy};
+        // The draw arms do not read the lottery frame: their weights are the smoothed fitness
+        // itself, so a lottery-off run still has a probability to print.
+        let fitness_draw = match channel {
+            CullChannel::Cross => match self.config.evolution.crossover_cull_policy {
+                CrossCullPolicy::Fitness => Some(true),
+                CrossCullPolicy::InverseFitness => Some(false),
+                _ => None,
+            },
+            CullChannel::Mutation => match self.config.evolution.mutation_cull_policy {
+                MutationCullPolicy::Fitness => Some(true),
+                MutationCullPolicy::InverseFitness => Some(false),
+                _ => None,
+            },
+        };
+        if let Some(fitter_more_likely) = fitness_draw {
+            return self.fitness_roulette_probability(fitter_more_likely, hash);
+        }
         let frame = frame?;
         // The same gate the cell uses: an ungraded net has no `V` at all.
         self.train_lottery_parts(hash, Some(frame), score)?;
         match channel {
             CullChannel::Cross => match self.config.evolution.crossover_cull_policy {
                 CrossCullPolicy::Random => None,
-                CrossCullPolicy::MostTickets => {
+                CrossCullPolicy::MostTicketsProb => {
                     Some(self.train_lottery_p_eff_from(hash, Some(frame), score))
                 }
                 CrossCullPolicy::LeastFit => Some(self.cull_badness(hash, frame, score)?),
                 CrossCullPolicy::LeastFitMostUpdates => {
                     self.train_lottery_spent_fraction(hash, Some(frame), score)
                 }
+                CrossCullPolicy::MostFit => Some(self.cull_goodness(hash, frame, score)?),
+                CrossCullPolicy::MostFitLeastUpdates => self
+                    .train_lottery_most_fit_least_updates_fraction(hash, Some(frame), score),
+                CrossCullPolicy::Fitness | CrossCullPolicy::InverseFitness => None,
             },
             CullChannel::Mutation => match self.config.evolution.mutation_cull_policy {
                 MutationCullPolicy::Random => None,
-                MutationCullPolicy::MostTickets => {
+                MutationCullPolicy::MostTicketsProb => {
                     Some(self.train_lottery_p_eff_from(hash, Some(frame), score))
                 }
                 MutationCullPolicy::LeastFit => Some(self.cull_badness(hash, frame, score)?),
                 MutationCullPolicy::LeastFitMostUpdates => {
                     self.train_lottery_spent_fraction(hash, Some(frame), score)
                 }
+                MutationCullPolicy::MostFit => Some(self.cull_goodness(hash, frame, score)?),
+                MutationCullPolicy::MostFitLeastUpdates => self
+                    .train_lottery_most_fit_least_updates_fraction(hash, Some(frame), score),
+                MutationCullPolicy::Fitness | MutationCullPolicy::InverseFitness => None,
             },
         }
     }
@@ -883,18 +911,31 @@ impl CoreEngine {
         })
     }
 
+    /// `Fm⁺` — the best-first place, whichever end the ticket's band pays.
+    fn cull_goodness(&self, hash: &str, frame: LotteryFrame, score: Option<f32>) -> Option<f32> {
+        let (f, _, _) = self.train_lottery_parts(hash, Some(frame), score)?;
+        Some(if self.config.lottery.train_ticket.fitness_inverted() {
+            1.0 - f
+        } else {
+            f
+        })
+    }
+
     /// The nets each channel's cull takes FIRST on the card's clock, in the order the clock
     /// actually deals them. Crossover rolls run before mutation rolls (`core/mod.rs` 3a then 3b),
     /// and every accepted roll evicts its victim at once, so the mutation arrow is read off a
     /// field the crossover victims have already left — the two arrows are never the same net.
     ///
-    /// The order inside a channel is the selectors' own: highest `V`, lowest hash on a tie
-    /// (`breed/cull.rs`). A `random` arm marks nothing: the draw belongs to the roll's clock.
-    fn next_cull_victims(
+    /// For the deterministic arms the order is the selectors' own: highest `V`, lowest hash on a
+    /// tie (`breed/cull.rs`). For the fitness-draw arms the mark is the seeded draw's own victim
+    /// (at the next clock, the clock the next roll runs on), walked roll by roll like the engine
+    /// does. A `random` arm marks nothing: its draw is the uniform one and keeps `na` cells.
+    pub(crate) fn next_cull_victims(
         &self,
         clock: usize,
         frame: Option<LotteryFrame>,
     ) -> (Option<String>, Option<String>) {
+        use crate::engine::config::{CrossCullPolicy, MutationCullPolicy};
         if clock < self.config.population.init_probation_steps || !self.has_cull_eligible() {
             return (None, None);
         }
@@ -903,6 +944,21 @@ impl CoreEngine {
         // aims the axe, and the mark says which net the NEXT deal takes.
         let cross_rolls = self.marked_rolls(crate::engine::breed::evolve::RollKind::Crossover);
         let mut_rolls = self.marked_rolls(crate::engine::breed::evolve::RollKind::Mutation);
+        let draw_clock = clock.saturating_add(1);
+        let channel_fitness_arm = |channel: CullChannel| -> Option<bool> {
+            match channel {
+                CullChannel::Cross => match self.config.evolution.crossover_cull_policy {
+                    CrossCullPolicy::Fitness => Some(true),
+                    CrossCullPolicy::InverseFitness => Some(false),
+                    _ => None,
+                },
+                CullChannel::Mutation => match self.config.evolution.mutation_cull_policy {
+                    MutationCullPolicy::Fitness => Some(true),
+                    MutationCullPolicy::InverseFitness => Some(false),
+                    _ => None,
+                },
+            }
+        };
         // The rank-1 champion is uncullable for the whole run, so the axe cannot name it: the
         // marks point at the net the deal would actually take.
         let top = self.top_ranked_net();
@@ -910,7 +966,10 @@ impl CoreEngine {
             let mut scored: Vec<(String, f32)> = live
                 .iter()
                 .filter(|h| !taken.contains(*h))
-                .filter(|h| Some(h.as_str()) != top.as_deref())
+                .filter(|h| {
+                    !(self.config.population.shield_rank_one
+                        && Some(h.as_str()) == top.as_deref())
+                })
                 .filter_map(|h| {
                     let score = self.ranking_score_of(h);
                     self.cull_v(channel, h, frame, score)
@@ -924,12 +983,37 @@ impl CoreEngine {
             });
             scored.into_iter().map(|(h, _)| h).collect()
         };
-        let cross_order = rank(CullChannel::Cross, &[]);
         // Every crossover slot this clock empties; the mutation rolls see the field after them.
-        let evicted: Vec<String> = cross_order.iter().take(cross_rolls).cloned().collect();
-        let cross = cross_order.first().cloned();
+        // The fitness arm walks its rolls with the selector's own seed so the exclusion list is
+        // the actual field those draws leave, not one sorted guess.
+        let mut evicted: Vec<String> = Vec::new();
+        let cross = if let Some(fitter_more_likely) = channel_fitness_arm(CullChannel::Cross) {
+            if cross_rolls == 0 {
+                None
+            } else {
+                for _ in 0..cross_rolls {
+                    let Some(victim) = self.select_fitness_roulette_victim_on(
+                        draw_clock,
+                        0,
+                        fitter_more_likely,
+                        &evicted,
+                    ) else {
+                        break;
+                    };
+                    evicted.push(victim);
+                }
+                evicted.first().cloned()
+            }
+        } else {
+            let cross_order = rank(CullChannel::Cross, &[]);
+            evicted = cross_order.iter().take(cross_rolls).cloned().collect();
+            cross_order.first().cloned()
+        };
         let mutation = if mut_rolls == 0 {
             None
+        } else if let Some(fitter_more_likely) = channel_fitness_arm(CullChannel::Mutation) {
+            // First mutation roll of the clock is roll 0 ⇒ salt `roll + 1` = 1.
+            self.select_fitness_roulette_victim_on(draw_clock, 1, fitter_more_likely, &evicted)
         } else {
             rank(CullChannel::Mutation, &evicted).first().cloned()
         };
@@ -1295,7 +1379,7 @@ impl CoreEngine {
                 };
                 // `smt / D` is ONE quantity, so it prints as its two legs and the ratio between them: the numerator here, the divisor (`updates`) and the quotient beside each A…
                 let born = state.is_some_and(|s| s.step == 0);
-                let trains = born || self.train_lottery_draws_at(&h, clock, p);
+                let trains = born || self.last_ticket_winners.contains(&h);
                 let row = vec![
                     h[..8.min(h.len())].to_string(),
                     exempt.to_string(),

@@ -97,15 +97,16 @@ pub struct PyRaceConfig {
     #[pyo3(get, set)]
     pub mutation_novelty_draws: usize,
     /// Who a surviving crossover child evicts: `least-fit-most-updates` (the crate default),
-    /// `least-fit`, `most-tickets` or `random`. Hyphens and underscores both parse.
+    /// `least-fit`, `most-fit`, `fitness`, `inverse-fitness`, `most-tickets-prob` or `random`. Hyphens and underscores both parse.
     #[pyo3(get, set)]
     pub crossover_cull_policy: String,
-    /// Who a firing mutation roll evicts: `least-fit` (the crate default), `random`,
-    /// `most-tickets` or `least-fit-most-updates`. Hyphens and underscores both parse.
+    /// Who a firing mutation roll evicts: `least-fit-most-updates` (the crate default),
+    /// `least-fit`, `fitness`, `inverse-fitness`, `random`, `most-tickets-prob` or
+    /// `most-fit-least-updates`. Hyphens and underscores both parse.
     #[pyo3(get, set)]
     pub mutation_cull_policy: String,
-    /// How a crossover attempt draws parents: `roulette` (the default) or
-    /// `tournament` (K = `tournament_size`).
+    /// How a crossover attempt draws parents: `roulette-updates` (the default: fitness × updates),
+    /// `roulette` (fitness only) or `tournament` (K = `tournament_size`).
     #[pyo3(get, set)]
     pub crossover_selection: String,
     /// K for `crossover_selection="tournament"`; small K is mild pressure.
@@ -246,7 +247,7 @@ impl PyRaceConfig {
         mutation_novelty_draws = DEFAULT_MUTATION_NOVELTY_DRAWS,
         crossover_cull_policy = CrossCullPolicy::default().to_string(),
         mutation_cull_policy = MutationCullPolicy::default().to_string(),
-        crossover_selection = String::from("roulette"),
+        crossover_selection = String::from("roulette-updates"),
         tournament_size = DEFAULT_TOURNAMENT_SIZE,
         crossover_ops_pool = Vec::new(),
         // durability + probation
@@ -461,19 +462,20 @@ impl PyRaceConfig {
         let crossover_cull_policy =
             parse_crossover_cull(&self.crossover_cull_policy).ok_or_else(|| {
                 PyValueError::new_err(format!(
-                    "crossover_cull_policy {:?}: expected one of least-fit, random, most-tickets, least-fit-most-updates (underscores also accepted)",
+                    "crossover_cull_policy {:?}: expected one of least-fit, most-fit, fitness, inverse-fitness, random, most-tickets-prob, least-fit-most-updates, most-fit-least-updates (underscores also accepted)",
                     self.crossover_cull_policy
                 ))
             })?;
         let mutation_cull_policy =
             parse_mutation_cull(&self.mutation_cull_policy).ok_or_else(|| {
                 PyValueError::new_err(format!(
-                    "mutation_cull_policy {:?}: expected one of least-fit, random, most-tickets, least-fit-most-updates (underscores also accepted)",
+                    "mutation_cull_policy {:?}: expected one of least-fit, most-fit, fitness, inverse-fitness, random, most-tickets-prob, least-fit-most-updates, most-fit-least-updates (underscores also accepted)",
                     self.mutation_cull_policy
                 ))
             })?;
         let crossover_selection = match self.crossover_selection.as_str() {
             "roulette" => SelectionMethod::Roulette,
+            "roulette-updates" | "roulette_updates" => SelectionMethod::RouletteUpdates,
             "tournament" => {
                 if self.tournament_size < 2 {
                     return Err(PyValueError::new_err(format!(
@@ -487,7 +489,7 @@ impl PyRaceConfig {
             }
             other => {
                 return Err(PyValueError::new_err(format!(
-                    "crossover_selection {other:?}: expected one of roulette, tournament"
+                    "crossover_selection {other:?}: expected one of roulette-updates, roulette, tournament"
                 )));
             }
         };

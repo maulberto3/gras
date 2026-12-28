@@ -1,6 +1,7 @@
 //! Parent selection — how a crossover attempt chooses the nets it recombines.
 
 use crate::utils::fitness::Direction;
+use crate::utils::support::roulette::weighted_index;
 use serde::Serialize;
 
 /// Selection strategy used by the engine to pick parents for the next
@@ -13,10 +14,16 @@ pub enum SelectionMethod {
     /// Fitness-proportionate (roulette wheel) selection: one draw returns
     /// one index, weighted by the (direction-adjusted, non-negative) scores — the fitter a net, the
     /// larger its slice, but nothing is fixed: every net whose adjusted score is above zero keeps
-    /// its own odds, so the field keeps discovering. THE DEFAULT, by the derive like every other
-    /// knob enum.
-    #[default]
+    /// its own odds, so the field keeps discovering.
     Roulette,
+    /// FITNESS × UPDATES roulette: a parent draw weighted by BOTH the net's best-first fitness
+    /// place `Fm⁺` (direction-aware: `0.99` = best fit, `0.01` = worst) and its updates place
+    /// `Um⁺` (`0.99` = most optimizer updates spent, `0.01` = fewest). A net that is fit AND
+    /// has already trained is drawn most often, so learning is not lost; every net keeps a
+    /// positive slice, and a flat factor is neutral (`1.0`). THE DEFAULT, by the derive like
+    /// every other knob enum.
+    #[default]
+    RouletteUpdates,
     /// ELITE selection — the draft: the best net under the run's `Direction`, and a fitness TIE
     /// goes to the net with MORE optimizer updates (`NetState::step`), so the parents are the
     /// fittest nets that also carry the most training evidence. Deterministic: it draws no RNG, so
@@ -41,6 +48,10 @@ impl SelectionMethod {
                 tournament_select(scores, direction, rng, *tournament_size, champion_count)
             }
             Self::Roulette => roulette_select(scores, direction, rng),
+            Self::RouletteUpdates => {
+                let weights = roulette_updates_weights(scores, &[], direction);
+                weighted_index(&weights, rng).into_iter().collect()
+            }
             // No tie-break data here: the whole field, best-first.
             Self::Elite => elite_rank(scores, &[], direction),
         }
@@ -58,6 +69,10 @@ impl SelectionMethod {
         }
         match self {
             Self::Roulette => roulette_select(scores, direction, rng).into_iter().next(),
+            Self::RouletteUpdates => {
+                let weights = roulette_updates_weights(scores, &[], direction);
+                weighted_index(&weights, rng)
+            }
             Self::Elite => elite_pick(scores, &[], direction, &[]),
             Self::Tournament { tournament_size } => {
                 // Same rule as `tournament_select`: k uniform entrants, the better one under
@@ -94,23 +109,32 @@ impl SelectionMethod {
         if scores.is_empty() || n == 0 {
             return picks;
         }
+        // Only this arm reads `updates` besides `Elite`: compute its weights ONCE per pairing.
+        let update_weights = matches!(self, Self::RouletteUpdates)
+            .then(|| roulette_updates_weights(scores, updates, direction));
         while picks.len() < n {
             let pick = match self {
                 Self::Elite => elite_pick(scores, updates, direction, &picks),
                 // The stochastic arms keep their own rule: draw, and a REPEAT takes an untaken
                 // slot at random (the pairing retry's rule, now in one place).
-                _ => match self.draw_one(scores, direction, rng) {
-                    Some(draw) if picks.contains(&draw) => {
-                        let free: Vec<usize> =
-                            (0..scores.len()).filter(|i| !picks.contains(i)).collect();
-                        if free.is_empty() {
-                            Some(draw)
-                        } else {
-                            Some(free[rng.usize(..free.len())])
+                _ => {
+                    let draw = match &update_weights {
+                        Some(weights) => weighted_index(weights, rng),
+                        None => self.draw_one(scores, direction, rng),
+                    };
+                    match draw {
+                        Some(draw) if picks.contains(&draw) => {
+                            let free: Vec<usize> =
+                                (0..scores.len()).filter(|i| !picks.contains(i)).collect();
+                            if free.is_empty() {
+                                Some(draw)
+                            } else {
+                                Some(free[rng.usize(..free.len())])
+                            }
                         }
+                        other => other,
                     }
-                    other => other,
-                },
+                }
             };
             match pick {
                 Some(i) => picks.push(i),
@@ -131,6 +155,7 @@ impl SelectionMethod {
                 format!("tournament(k={})", tournament_size)
             }
             Self::Roulette => "roulette".to_string(),
+            Self::RouletteUpdates => "roulette-updates".to_string(),
             Self::Elite => "elite".to_string(),
         }
     }
@@ -188,6 +213,46 @@ fn elite_beats(
         }
     }
 }
+/// Best-first place in one field: `0.99` at the favourable end, `0.01` at the other, using the
+/// SAME interior clamp as the ticket/cull places. A flat or non-finite field returns `1.0`
+/// (neutral), so a flat fitness field leaves the updates factor as the only tilt.
+fn field_place(values: &[f32], i: usize, higher_is_better: bool) -> f32 {
+    const FLOOR: f32 = 0.01;
+    const CEIL: f32 = 0.99;
+    let Some(&v) = values.get(i) else {
+        return 1.0;
+    };
+    let mut best = f32::NEG_INFINITY;
+    let mut worst = f32::INFINITY;
+    for &x in values {
+        if x.is_finite() {
+            best = best.max(x);
+            worst = worst.min(x);
+        }
+    }
+    if !v.is_finite() || !best.is_finite() || !worst.is_finite() || best <= worst {
+        return 1.0;
+    }
+    let frac = if higher_is_better {
+        (v - worst) / (best - worst)
+    } else {
+        (best - v) / (best - worst)
+    };
+    frac.clamp(FLOOR, CEIL)
+}
+
+/// Weights for [`SelectionMethod::RouletteUpdates`]: the product of the net's best-first fitness
+/// place (read under the run's `Direction`) and its updates place (MORE updates = higher).
+fn roulette_updates_weights(scores: &[f32], updates: &[usize], direction: Direction) -> Vec<f32> {
+    let u: Vec<f32> = (0..scores.len())
+        .map(|i| updates.get(i).copied().unwrap_or(0) as f32)
+        .collect();
+    let fitness_higher = matches!(direction, Direction::Maximize);
+    (0..scores.len())
+        .map(|i| field_place(scores, i, fitness_higher) * field_place(&u, i, true))
+        .collect()
+}
+
 /// One roulette-wheel draw: returns an index into `scores`, probability
 /// proportional to direction-adjusted weight (negatives clamped to 0).
 fn roulette_select(scores: &[f32], direction: Direction, rng: &mut fastrand::Rng) -> Vec<usize> {
@@ -203,20 +268,10 @@ fn roulette_select(scores: &[f32], direction: Direction, rng: &mut fastrand::Rng
             scores.iter().map(|&s| max - s).collect()
         }
     };
-    let weights: Vec<f32> = raw.iter().map(|&w| w.max(0.0)).collect();
-    let total: f32 = weights.iter().sum();
-    if total <= 0.0 {
-        // No useful spread: fall back to a uniform draw.
-        return vec![rng.usize(0..scores.len())];
+    match weighted_index(&raw, rng) {
+        Some(i) => vec![i],
+        None => Vec::new(),
     }
-    let mut roll = rng.f32() * total;
-    for (i, &w) in weights.iter().enumerate() {
-        roll -= w;
-        if roll <= 0.0 {
-            return vec![i];
-        }
-    }
-    vec![weights.len() - 1]
 }
 /// Tournament selection with elitism: returns `scores.len()` indices, top
 /// `champion_count` always kept, the rest a `tournament`-way draw.
@@ -276,8 +331,8 @@ mod tests {
         let picked = t.apply(&scores, Direction::Maximize, &mut rng, 1);
         assert_eq!(picked.len(), scores.len());
 
-        // The default draw is fitness-proportionate roulette, not a tournament.
-        assert_eq!(SelectionMethod::default().label(), "roulette");
+        // The default draw is the fitness × updates roulette, not a tournament.
+        assert_eq!(SelectionMethod::default().label(), "roulette-updates");
     }
 
     #[test]
@@ -388,8 +443,8 @@ mod tests {
     }
 
     #[test]
-    fn roulette_is_the_default_and_elite_orders_the_generational_arm() {
-        assert_eq!(SelectionMethod::default(), SelectionMethod::Roulette);
+    fn roulette_updates_is_the_default_and_elite_orders_the_generational_arm() {
+        assert_eq!(SelectionMethod::default(), SelectionMethod::RouletteUpdates);
         assert_eq!(SelectionMethod::Elite.to_string(), "elite");
         assert_eq!(
             SelectionMethod::Elite.draw_one(
@@ -407,7 +462,51 @@ mod tests {
             0,
         );
         assert_eq!(ranked, vec![1, 2, 0], "the field, best-first");
-    } // Roulette sanity: the wheel must be biased toward higher-ranked nets
+    }     /// `roulette-updates` weights parents by BOTH fit and training: the places multiply, fitness
+    /// follows the run's direction, more updates pays, and a flat factor is neutral.
+    #[test]
+    fn roulette_updates_weighs_fitness_and_updates_together() {
+        // Maximize: index 1 is both fitter and more trained, so its weight dominates.
+        let w = roulette_updates_weights(&[0.0, 1.0], &[0, 100], Direction::Maximize);
+        assert!(w[1] > w[0] * 10.0, "{w:?}");
+        // Minimize flips the fitness axis only: index 0 is the better fit and has more updates.
+        let w = roulette_updates_weights(&[0.0, 1.0], &[100, 0], Direction::Minimize);
+        assert!(w[0] > w[1] * 10.0, "{w:?}");
+        // Flat fitness leaves the updates factor as the whole tilt.
+        let w = roulette_updates_weights(&[1.0, 1.0], &[0, 100], Direction::Maximize);
+        assert!(w[1] > w[0] * 10.0, "{w:?}");
+        // Flat updates leaves the fitness factor as the whole tilt.
+        let w = roulette_updates_weights(&[0.0, 1.0], &[7, 7], Direction::Maximize);
+        assert!(w[1] > w[0] * 10.0, "{w:?}");
+        // A fit-but-untrained net and a weak-but-trained net: the middle net is both moderate.
+        let w = roulette_updates_weights(&[2.0, 1.0, 0.0], &[0, 100, 100], Direction::Maximize);
+        assert!(w[1] > w[0] && w[1] > w[2], "{w:?}");
+        assert!(w[0] > 0.0 && w[2] > 0.0, "every net keeps a positive slice: {w:?}");
+
+        // The two parents are drawn from those weights, distinct, and reproducible by seed.
+        let mut a = fastrand::Rng::with_seed(17);
+        let mut b = fastrand::Rng::with_seed(17);
+        let first = SelectionMethod::RouletteUpdates.draw_parents(
+            &[2.0, 1.0, 0.0],
+            &[0, 100, 100],
+            Direction::Maximize,
+            &mut a,
+            2,
+        );
+        let second = SelectionMethod::RouletteUpdates.draw_parents(
+            &[2.0, 1.0, 0.0],
+            &[0, 100, 100],
+            Direction::Maximize,
+            &mut b,
+            2,
+        );
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 2);
+        assert_ne!(first[0], first[1]);
+        assert_eq!(SelectionMethod::RouletteUpdates.to_string(), "roulette-updates");
+    }
+
+    // Roulette sanity: the wheel must be biased toward higher-ranked nets
     // in expectation (3:1 for weights 3,1) and deterministic under a seed.
     #[test]
     fn test_roulette_biased_toward_higher_score() {

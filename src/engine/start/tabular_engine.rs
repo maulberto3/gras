@@ -261,6 +261,7 @@ impl TabularEngine {
             BatchStream::new(run_seed, batch_size, split)
                 .with_eval_batch_size(eval_batch_size)
                 .with_checkpoint_every(eval_era_every)
+                .with_batch_resample(config.run.batch_resample)
                 .stratified(&dataset),
         );
         let dataset = Some(dataset);

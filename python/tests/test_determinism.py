@@ -148,15 +148,15 @@ def check_engine_knobs() -> None:
     # The crate's default ranking family is the weighted MEDIAN (smoothing.rs:
     # `DEFAULT_MEAN_TYPE`), not the older plain-window mean.
     assert cfg.mean_type == "median", cfg
-    # The shipped pair, split by channel: crossover evicts the weak net that has
-    # ALREADY spent its updates (`least-fit-most-updates`), mutation evicts the
-    # strict minimum (`least-fit`) because an immigrant replaces a random draw
-    # rather than a descendant. Values are HYPHENATED, like every flag.
+    # The shipped pair, the same on both channels: evict the weak net that has
+    # ALREADY spent its updates (`least-fit-most-updates`), so a proven-bad
+    # architecture gives up its slot before an unproven weak net. Values are
+    # HYPHENATED, like every flag.
     assert (cfg.crossover_cull_policy, cfg.mutation_cull_policy) == (
         "least-fit-most-updates",
-        "least-fit",
+        "least-fit-most-updates",
     ), cfg
-    assert cfg.crossover_selection == "roulette", cfg
+    assert cfg.crossover_selection == "roulette-updates", cfg
     assert cfg.activation_pool == [] and cfg.feature_split is None, cfg
     # The topology shape behind the width range: `None` means the crate's range
     # (2..=15 for node count and both fans), and dropout is the crate's 0.25.
@@ -312,9 +312,9 @@ def check_defaults_agree() -> None:
         want = d[key]
         same = abs(got - want) <= 1e-6 if isinstance(want, float) else got == want
         assert same, f"{key}: RaceConfig()={got!r} but defaults() reports {want!r}"
-    # The crate default is fitness-proportionate roulette, not a tournament.
-    assert d["crossover_selection"] == "roulette", d
-    assert cfg.crossover_selection == "roulette", cfg
+    # The crate default is fitness × updates roulette, not a tournament.
+    assert d["crossover_selection"] == "roulette-updates", d
+    assert cfg.crossover_selection == "roulette-updates", cfg
     # A `None` pool means the crate's range, not "no nodes"; `[]` means every member.
     assert d["hidden_dim_pool"] == "16..=64", d["hidden_dim_pool"]
     topo = d["topology_options"]

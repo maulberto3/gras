@@ -173,6 +173,10 @@ pub const DEFAULT_TRAIN_MERIT_P_MIN: f32 = 0.25;
 /// three quarters, so the field's best net still leaves clocks for the rest.
 pub const DEFAULT_TRAIN_MERIT_P_MAX: f32 = 0.75;
 
+/// Default TICKET CAP `ticket_max` (`set_train_ticket_max`): `1.0` = the share of the graded
+/// field that may win a ticket in one clock is unbounded, so the coin's own winners stand.
+pub const DEFAULT_TRAIN_TICKET_MAX: f32 = 1.0;
+
 #[cfg(test)]
 mod spelling_pins {
     use super::*;

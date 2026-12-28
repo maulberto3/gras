@@ -11,6 +11,14 @@ impl RaceConfigBuilder {
         self
     }
 
+    /// FRESH SAMPLE per clock (`set_batch_resample`): `true` (default) draws each clock's train
+    /// batch at random from the train pool with replacement, so every clock mixes random rows;
+    /// `false` walks the era's shuffled pool round-robin.
+    pub fn set_batch_resample(mut self, on: bool) -> Self {
+        self.cfg.run.batch_resample = on;
+        self
+    }
+
     /// Set whether the TERMINAL stop writes every live net's weights. Default false: the stop
     /// is a reading of the race, the checkpoint is the artifact a resume loads.
     pub fn set_run_save_weights_at_stop(mut self, enabled: bool) -> Self {
@@ -91,7 +99,7 @@ impl RaceConfigBuilder {
         self
     }
 
-    /// At stop, save each champion's topology markdown (`champion-<hash>-<fitness>.md`).
+    /// At stop, save each champion's topology markdown (`champion-<rank>-<hash>-<fitness>.md`).
     /// Default true.
     pub fn set_champion_save_topology(mut self, enabled: bool) -> Self {
         self.cfg.run.champion_save_topology = enabled;

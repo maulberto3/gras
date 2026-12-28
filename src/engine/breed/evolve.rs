@@ -7,7 +7,7 @@ use super::child::RaceChild;
 use crate::engine::clock::smoothing::RollingBuffer;
 use crate::engine::core::{CoreEngine, RollOutcome};
 use crate::engine::diversity::shape_of;
-use crate::engine::reporting::format::csv_field;
+use crate::engine::reporting::format::{csv_field, fmt_cfg};
 use crate::state::write_net_state;
 
 /// Whether a lineage string names a crossover-born net (`crossover-one-point`,
@@ -49,6 +49,11 @@ pub(crate) struct RandomDraw {
     /// Candidates spent (one when the gate is off).
     pub(crate) draws: usize,
 }
+
+/// Clocks the fitness pace averages the field's gain over (an exponential moving average with
+/// weight `1 / FITNESS_SPEED_WINDOW`): a single jump is spread over this many clocks, and a
+/// steady gain reaches the steady-state rate after roughly this many clocks.
+pub(crate) const FITNESS_SPEED_WINDOW: usize = 5;
 
 /// How many rolls a SHARE-driven channel deals: `round(share · pop)`, the SAME count every clock — deterministic, no carry, nothing to persist.  `0.1` at pop 100 deals 10…
 pub(crate) fn share_rolls(share: f32, pop: usize) -> usize {
@@ -400,8 +405,8 @@ impl CoreEngine {
     }
 
     /// Whether ANY live net is cull-eligible right now (past its channel
-    /// probation AND not the rank-1 champion). Consulted before building a child,
-    /// so the check saves work.
+    /// probation AND, when the rank-one shield is on, not rank 1). Consulted before
+    /// building a child, so the check saves work.
     pub(crate) fn has_cull_eligible(&self) -> bool {
         let top = self.top_ranked_net();
         self.state
@@ -410,12 +415,13 @@ impl CoreEngine {
             .any(|h| !self.cull_shielded(h, top.as_deref()))
     }
 
-    /// Whether a cull may NOT take `hash`: the born shield (`on_probation`) OR the champion
-    /// immunity — rank 1 of the live ranking is exempt for the whole run, so a long run cannot
-    /// spend the one net it is judged by. `top` is [`Self::top_ranked_net`], read ONCE per cull
-    /// decision so every candidate is measured against the same champion.
+    /// Whether a cull may NOT take `hash`: the born shield (`on_probation`) OR, when
+    /// `shield_rank_one` is on, rank 1 of the live ranking. `top` is
+    /// [`Self::top_ranked_net`], read ONCE per cull decision so every candidate is
+    /// measured against the same champion.
     pub(crate) fn cull_shielded(&self, hash: &str, top: Option<&str>) -> bool {
-        Some(hash) == top || self.on_probation(hash)
+        (self.config.population.shield_rank_one && Some(hash) == top)
+            || self.on_probation(hash)
     }
 
     /// The one-line detail for a roll skipped by the hard shield — shared
@@ -426,8 +432,13 @@ impl CoreEngine {
         } else {
             self.config.population.mutation_probation_steps
         };
+        let rank_note = if self.config.population.shield_rank_one {
+            "the rank-1 champion or "
+        } else {
+            ""
+        };
         format!(
-            "no cull-eligible net — every live net is the rank-1 champion or inside its {branch} cull shield window (k={k} updates); roll spent, nothing culled/born"
+            "no cull-eligible net — every live net is {rank_note}inside its {branch} cull shield window (k={k} updates); roll spent, nothing culled/born"
         )
     }
 
@@ -575,9 +586,10 @@ impl CoreEngine {
     /// The rolls this clock offers on `kind`: `round(share · pop)`, the SAME count every clock. A
     /// share of `0.0` switches the channel off.
     ///
-    /// Under a LEARNING PACE (`evolve_every_updates > 0`) this reads the budget the clock actually
-    /// dealt ([`Self::deal_rolls`]), so the rollup, the stop card and the `←` cull marks price the
-    /// same rolls the loop ran.
+    /// Under a LEARNING PACE (`evolve_every_updates > 0`) or a FITNESS PACE
+    /// (`evolve_every_fitness > 0`) this reads the budget the clock actually dealt
+    /// ([`Self::deal_rolls`]), so the rollup, the stop card and the `←` cull marks price the same
+    /// rolls the loop ran.
     pub(crate) fn rolls_at(&self, kind: RollKind) -> usize {
         if let Some((cross, mutate)) = self.clock_rolls {
             return match kind {
@@ -592,9 +604,21 @@ impl CoreEngine {
         share_rolls(share, self.state.live_count())
     }
 
-    /// The unit the turnover cells are priced in: `% of pop per 5 updates` under a learning pace,
-    /// `% of pop per clock` without one. One string, so the manifest and the log cannot disagree.
+    /// The unit the turnover cells are priced in: `% of pop per clock at <gain> fitness/clock`
+    /// under a fitness pace, `% of pop per 5 updates` under a learning pace, `% of pop per clock`
+    /// without one. One string, so the manifest and the log cannot disagree.
     pub(crate) fn pace_unit_cell(&self) -> String {
+        let fitness = self.config.evolution.evolve_every_fitness;
+        if fitness > 0.0 {
+            let updates = self.config.evolution.evolve_every_updates;
+            if updates > 0 {
+                return format!(
+                    "% of pop per clock at {} fitness/clock (after {updates} updates)",
+                    fmt_cfg(fitness)
+                );
+            }
+            return format!("% of pop per clock at {} fitness/clock", fmt_cfg(fitness));
+        }
         match self.config.evolution.evolve_every_updates {
             0 => "% of pop per clock".to_string(),
             d => format!("% of pop per {d} updates"),
@@ -636,28 +660,89 @@ impl CoreEngine {
         }
     }
 
+    /// The field's direction-adjusted learning SPEED in fitness per clock: the smoothed gain of
+    /// the best smoothed fitness over the previous clock, averaged over the last few clocks with
+    /// an exponential moving average (`1 / FITNESS_SPEED_WINDOW` weight). A field that is flat or
+    /// falling earns `0.0`, and an old speed decays as the flat stretch continues, so rolls go
+    /// big on a real learning burst and small (to zero) when learning stalls.
+    fn take_fitness_pace_speed(&mut self) -> f32 {
+        let forward = |v: f32| match self.fitness.direction() {
+            crate::utils::fitness::Direction::Maximize => v,
+            crate::utils::fitness::Direction::Minimize => -v,
+        };
+        let best = self
+            .state
+            .live_hashes()
+            .into_iter()
+            .filter_map(|h| self.smoothed_fitness_of(&h))
+            .map(forward)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let instant = match self.pace_best_quality {
+            Some(prev) if best.is_finite() => (best - prev).max(0.0),
+            _ => 0.0,
+        };
+        if best.is_finite() {
+            self.pace_best_quality = Some(best);
+        }
+        self.pace_speed += (instant - self.pace_speed) / FITNESS_SPEED_WINDOW as f32;
+        self.pace_speed = self.pace_speed.max(0.0);
+        self.pace_speed
+    }
+
     /// Deal this clock's rolls, and record them for the reporting layer.
     ///
-    /// Clock-paced (`evolve_every_updates == 0`): `round(share · pop)` per channel, unchanged.
+    /// Clock-paced (both `evolve_every_fitness == 0.0` and `evolve_every_updates == 0`):
+    /// `round(share · pop)` per channel, unchanged.
     ///
-    /// Learning-paced: each channel earns `share · pop · Δmedian_U / d` rolls, where `Δmedian_U`
-    /// is the learning the FIELD did since the last deal. The fraction is carried, so a slow
-    /// trainer accrues credit instead of losing it to rounding, and `evolve_max_wait` deals the
-    /// clock-paced count anyway once that many clocks pass with nothing dealt — a field that has
-    /// stopped learning cannot freeze evolution, it just stops paying for it.
-    pub(crate) fn deal_rolls(&mut self, clock: usize) -> (usize, usize) {
+    /// Fitness-paced (`evolve_every_fitness > 0.0`): each channel scales its rolls with the
+    /// field's learning SPEED (`speed / d`, where `speed` is the smoothed direction-aware gain of
+    /// best smoothed fitness per clock). A steady gain of `d` per clock deals the full clock
+    /// batch, half that deals half, and a flat field deals none. A channel's deal is capped at
+    /// one full population per clock, and the fraction is carried so a slow steady gain still
+    /// buys occasional small rolls. When `evolve_every_updates > 0` is ALSO set, it acts as a
+    /// training GATE: no rolls deal until the median net has gained that many updates since the
+    /// last deal, so a population that has not trained enough cannot evolve on inherited fitness.
+    ///
+    /// Learning-paced (`evolve_every_updates > 0` and `evolve_every_fitness == 0.0`): each
+    /// channel earns `share · pop · Δmedian_U / d` rolls, where `Δmedian_U` is the learning the
+    /// FIELD did since the last deal.
+    ///
+    /// In both paces the fraction is carried, so a slow improvement accrues credit instead of
+    /// losing it to rounding. There is no clock-based fallback: a field that has stopped
+    /// learning simply deals no rolls until the formula earns them again.
+    pub(crate) fn deal_rolls(&mut self, _clock: usize) -> (usize, usize) {
         let cross_share = self.config.evolution.crossover_share;
         let mut_share = self.config.evolution.mutation_share;
         let pop = self.state.live_count();
-        let d = self.config.evolution.evolve_every_updates;
-        if d == 0 {
+        let fitness_d = self.config.evolution.evolve_every_fitness;
+        let updates_d = self.config.evolution.evolve_every_updates;
+        if fitness_d <= 0.0 && updates_d == 0 {
             self.clock_rolls = None;
             return (share_rolls(cross_share, pop), share_rolls(mut_share, pop));
         }
 
-        let median = self.median_updates();
-        let learned = (median - self.pace_last_deal_u).max(0.0);
-        let earned = learned / d as f32;
+        let mut median = 0.0;
+        let earned = if fitness_d > 0.0 {
+            let speed = self.take_fitness_pace_speed();
+            if updates_d > 0 {
+                // Training gate: the field must have trained this much since the last deal
+                // before fitness-scaled rolls may fire.
+                median = self.median_updates();
+                let learned = (median - self.pace_last_deal_u).max(0.0);
+                if learned < updates_d as f32 {
+                    0.0
+                } else {
+                    speed / fitness_d
+                }
+            } else {
+                speed / fitness_d
+            }
+        } else {
+            median = self.median_updates();
+            let learned = (median - self.pace_last_deal_u).max(0.0);
+            learned / updates_d as f32
+        };
+        let max_rolls = pop as f32;
         let deal = |share: f32, carry: &mut f32| -> usize {
             if !share.is_finite() || share <= 0.0 || pop == 0 {
                 *carry = 0.0;
@@ -665,30 +750,17 @@ impl CoreEngine {
             }
             let per_unit = share.clamp(0.0, 1.0) * pop as f32;
             *carry += per_unit * earned;
-            let rolls = carry.floor();
+            let rolls = carry.floor().min(max_rolls);
             *carry -= rolls;
             rolls as usize
         };
-        let mut cross = deal(cross_share, &mut self.pace_carry_cross);
-        let mut mutate = deal(mut_share, &mut self.pace_carry_mut);
-
-        // The escape: nothing dealt for `max_wait` clocks ⇒ the classic count, so a stalled
-        // trainer degrades to clock-paced evolution instead of switching it off.
-        let max_wait = self.config.evolution.evolve_max_wait;
-        if max_wait > 0 && clock.saturating_sub(self.pace_last_deal_clock) >= max_wait {
-            if cross == 0 && cross_share > 0.0 {
-                cross = share_rolls(cross_share, pop);
-            }
-            if mutate == 0 && mut_share > 0.0 {
-                mutate = share_rolls(mut_share, pop);
-            }
-            self.pace_carry_cross = 0.0;
-            self.pace_carry_mut = 0.0;
-        }
+        let cross = deal(cross_share, &mut self.pace_carry_cross);
+        let mutate = deal(mut_share, &mut self.pace_carry_mut);
 
         if cross > 0 || mutate > 0 {
-            self.pace_last_deal_u = median;
-            self.pace_last_deal_clock = clock;
+            if updates_d > 0 {
+                self.pace_last_deal_u = median;
+            }
         }
         self.clock_rolls = Some((cross, mutate));
         (cross, mutate)

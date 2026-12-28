@@ -90,18 +90,20 @@ averaged across nets, and no net is compared on a batch another net did not see.
 
 The ranking gives the field an order. When a replacement slot opens, the weakest
 net is the first to go — but "weakest" is read with the update count beside it on
-the crossover channel: its default cull takes the weak net that has ALREADY spent
-its updates, so a newborn that has not been paid yet outranks it and gets its
-updates before its tombstone. (`--crossover-cull-policy`: `least-fit-most-updates`
-is the default; `--mutation-cull-policy`: `least-fit` is the default, because an
-immigrant replaces a random draw rather than a descendant, so the strict minimum
-goes and a leader is never the victim.)
+both channels: the default cull takes the weak net that has ALREADY spent
+its updates (`--crossover-cull-policy` and `--mutation-cull-policy` both default to
+`least-fit-most-updates`), so a newborn that has not been paid yet outranks it and
+gets its updates before its tombstone. Both channels also offer the probabilistic
+`fitness` (fitter nets are culled more often) and `inverse-fitness` (weaker nets
+are culled more often) arms, alongside `least-fit`, `most-fit`, `most-fit-least-updates`,
+`most-tickets-prob` and `random`; every cullable net keeps a chance and the draw
+is seeded per clock.
 
-One net is never a victim at all: **rank 1 is uncullable for the whole run**. The
-shield follows the PLACE, not the identity — whoever stands first is protected,
-and a net that loses the top spot loses the shield on the same clock — so a long
-run cannot spend the one net it is judged by. Both channels honour it, and it is
-the reason a two-net field keeps turning over one seat instead of both.
+By default rank 1 is cullable like every other net. `set_pop_shield_rank_one(true)`
+(CLI `--shield-rank-one`) turns on a shield on rank 1 for the whole run. The shield
+follows the PLACE, not the identity — whoever stands first is protected, and a net
+that loses the top spot loses the shield on the same clock. Both channels honour it
+when it is on.
 
 The timing is worth saying plainly: **at the top of a clock, gras uses the
 readings it already has to decide who leaves; then the survivors step.** A net
@@ -113,8 +115,10 @@ opens, and that happens continually rather than at a generation boundary.
 A vacated slot does not stay empty. There are two ways in:
 
 - **Crossover** draws two parents and builds a child from them. The default draw
-  is fitness-proportionate roulette, so stronger nets are more likely to be
-  picked but nothing is locked out. The fitter parent is the base by default,
+  is `roulette-updates`: it weights each parent by its fitness place and its
+  updates place, so nets that are both fit and well trained are more likely to be
+  picked, but nothing is locked out. Plain `roulette` weights fitness only. The
+  fitter parent is the base by default,
   and inherited genes can drift slightly (`drift_prob = 0.1`). If the two parents
   cannot be combined, the roll is a no-op — a failed crossover never inserts a
   random net.
@@ -123,15 +127,24 @@ A vacated slot does not stay empty. There are two ways in:
   of a blueprint the run already made.
 
 Each channel has a turnover share — 10% crossover, 5% mutation. Read per UPDATES
-(`--evolve-every-updates`, the examples' default `5`), the share is dealt once the
+(`--evolve-every-updates`, the examples' default `20`), the share is dealt once the
 median net has gained that many updates: on a tabular run that is roughly every
-clock, and on an NLP run where one clock is one long step it is once every five
-updates per net — evolution is not allowed to outrun learning. The fraction
-carries between clocks, and `--evolve-max-wait` deals the clock-paced count anyway
-after that many clocks with nothing dealt, so a field that stops learning
-throttles evolution instead of freezing it. `--evolve-every-updates 0` restores
+four clocks, and on an NLP run where one clock is one long step it is once every
+twenty updates per net — evolution is not allowed to outrun learning. The fraction
+carries between clocks. There is no clock-based fallback: both channels follow
+their pace formula forever until learning earns the next roll. `--evolve-every-updates 0` restores
 the clock-paced arithmetic (one roll per channel at the default population of
-10).
+10). `--evolve-every-fitness <speed>` (builder `set_evolution_every_fitness`)
+switches the pace to the field's learning speed in fitness per clock instead:
+the direction-aware best smoothed fitness is read each clock, its gain is
+smoothed over a few clocks, and the rolls scale from that rate — a gain of
+`<speed>` per clock deals the full clock batch, half deals half, and a flat
+field deals none. Each channel is capped at one population per clock. When
+`--evolve-every-updates` is also non-zero (the examples' default is `20`), it
+gates the pace: no rolls deal until the median net has gained that many updates
+since the last deal, so a population that has not trained enough cannot evolve
+on inherited fitness. The fitness pace supersedes the updates pace's old
+roll arithmetic while it is non-zero.
 
 ### Layer 5 — Now tickets: not everyone trains every clock
 
@@ -287,8 +300,11 @@ source env_setup.sh cuda    # CUDA: skips directories without libtorch_cuda.so
   lattice, so nets that agree on the hit count stop tying). `--attn-ffn false`
 drops the residual SwiGLU block for the historical attention-only body,
   `--loss-balance 0.5` re-weights the training NLL by inverse character
-  frequency, `--lr-schedule cosine(0.1)` picks the schedule, and `--sample 0.8`
-  draws the generation card from the net's softmax instead of greedy argmax.
+  frequency, `--position-weight 0.5` blends the training NLL toward later
+  window positions with more left context (`0` = equal positions, `1` = full
+  linear ramp; fitness is unchanged), `--lr-schedule cosine(0.1)` picks the
+  schedule, `--sample 0.8` draws each checkpoint generation card from the net's
+  softmax, and the final stop cards always show greedy (`0`) beside sampled `T=1`.
 - API docs: **https://docs.rs/gras** · repository:
   **https://github.com/maulberto3/gras**
 

@@ -79,6 +79,12 @@ impl CoreEngine {
             format!("set_crossover_selection({rec_selection})"),
         );
         push(
+            "batch_resample",
+            recorded.batch_resample.to_string(),
+            current.run.batch_resample.to_string(),
+            format!("set_batch_resample({})", recorded.batch_resample),
+        );
+        push(
             "train_merit_p_min (p_min)",
             fmt_cfg(recorded.train_merit_p_min),
             fmt_cfg(current.lottery.train_merit_p_min),
@@ -89,6 +95,12 @@ impl CoreEngine {
             fmt_cfg(recorded.train_merit_p_max),
             fmt_cfg(current.lottery.train_merit_p_max),
             format!("set_ticket_p_max({})", fmt_cfg(recorded.train_merit_p_max)),
+        );
+        push(
+            "train_ticket_max (ticket_max)",
+            fmt_cfg(recorded.train_ticket_max),
+            fmt_cfg(current.lottery.train_ticket_max),
+            format!("set_train_ticket_max({})", fmt_cfg(recorded.train_ticket_max)),
         );
         let rec_legs = crate::engine::config::TrainTicket::parse(&recorded.train_ticket)
             .unwrap_or(crate::engine::config::DEFAULT_TRAIN_TICKET);
@@ -252,6 +264,12 @@ impl CoreEngine {
                 recorded.mutation_share,
                 current.evolution.mutation_share,
             ),
+            (
+                "evolve_every_fitness",
+                "set_evolution_every_fitness",
+                recorded.evolve_every_fitness,
+                current.evolution.evolve_every_fitness,
+            ),
         ] {
             push(
                 label,
@@ -262,20 +280,12 @@ impl CoreEngine {
         }
         // The LEARNING PACE changes how many rolls a clock deals, so adopting the header's value
         // silently would change every birth from here — same class as the shares above.
-        for (label, setter, rec, cur) in [
-            (
-                "evolve_every_updates",
-                "set_evolution_every_updates",
-                recorded.evolve_every_updates,
-                current.evolution.evolve_every_updates,
-            ),
-            (
-                "evolve_max_wait",
-                "set_evolution_max_wait",
-                recorded.evolve_max_wait,
-                current.evolution.evolve_max_wait,
-            ),
-        ] {
+        for (label, setter, rec, cur) in [(
+            "evolve_every_updates",
+            "set_evolution_every_updates",
+            recorded.evolve_every_updates,
+            current.evolution.evolve_every_updates,
+        )] {
             if rec == cur {
                 continue;
             }
@@ -286,12 +296,20 @@ impl CoreEngine {
                 format!("{setter}({rec})"),
             );
         }
-        for (label, setter, rec, cur) in [(
-            "recovery_same_seed",
-            "set_pop_recovery_same_seed",
-            recorded.recovery_same_seed,
-            current.population.recovery_same_seed,
-        )] {
+        for (label, setter, rec, cur) in [
+            (
+                "recovery_same_seed",
+                "set_pop_recovery_same_seed",
+                recorded.recovery_same_seed,
+                current.population.recovery_same_seed,
+            ),
+            (
+                "shield_rank_one",
+                "set_pop_shield_rank_one",
+                recorded.shield_rank_one,
+                current.population.shield_rank_one,
+            ),
+        ] {
             push(
                 label,
                 rec.to_string(),

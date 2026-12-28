@@ -78,12 +78,20 @@ pub(crate) const COL_CULL_MUT: &str = "cull mut minmax";
 
 const CULL_CROSS_SPENT: &str = "cull cross minmax (V = Fm⁻ × (1 − Um⁻))";
 const CULL_CROSS_LEAST_FIT: &str = "cull cross minmax (V = Fm⁻)";
+const CULL_CROSS_MOST_FIT: &str = "cull cross minmax (V = Fm⁺)";
+const CULL_CROSS_MOST_FIT_LEAST_UPDATES: &str = "cull cross minmax (V = Fm⁺ × Um⁻)";
 const CULL_CROSS_MOST_TICKETS: &str = "cull cross minmax (V = T)";
 const CULL_CROSS_RANDOM: &str = "cull cross minmax (V = random)";
+const CULL_CROSS_FITNESS: &str = "cull cross prob (P = Fm⁺ ÷ ΣFm⁺)";
+const CULL_CROSS_INVERSE_FITNESS: &str = "cull cross prob (P = (1 − Fm⁺) ÷ Σ(1 − Fm⁺))";
 const CULL_MUT_SPENT: &str = "cull mut minmax (V = Fm⁻ × (1 − Um⁻))";
 const CULL_MUT_LEAST_FIT: &str = "cull mut minmax (V = Fm⁻)";
+const CULL_MUT_MOST_FIT: &str = "cull mut minmax (V = Fm⁺)";
+const CULL_MUT_MOST_FIT_LEAST_UPDATES: &str = "cull mut minmax (V = Fm⁺ × Um⁻)";
 const CULL_MUT_MOST_TICKETS: &str = "cull mut minmax (V = T)";
 const CULL_MUT_RANDOM: &str = "cull mut minmax (V = random)";
+const CULL_MUT_FITNESS: &str = "cull mut prob (P = Fm⁺ ÷ ΣFm⁺)";
+const CULL_MUT_INVERSE_FITNESS: &str = "cull mut prob (P = (1 − Fm⁺) ÷ Σ(1 − Fm⁺))";
 
 /// The crossover cull column this run prints — named after the policy that actually ranks, so the
 /// equation names exactly the number the channel evicts the highest of.
@@ -92,8 +100,12 @@ pub(crate) fn cross_cull_column(policy: crate::engine::config::CrossCullPolicy) 
     match policy {
         P::LeastFit => CULL_CROSS_LEAST_FIT,
         P::Random => CULL_CROSS_RANDOM,
-        P::MostTickets => CULL_CROSS_MOST_TICKETS,
+        P::MostTicketsProb => CULL_CROSS_MOST_TICKETS,
         P::LeastFitMostUpdates => CULL_CROSS_SPENT,
+        P::MostFit => CULL_CROSS_MOST_FIT,
+        P::MostFitLeastUpdates => CULL_CROSS_MOST_FIT_LEAST_UPDATES,
+        P::Fitness => CULL_CROSS_FITNESS,
+        P::InverseFitness => CULL_CROSS_INVERSE_FITNESS,
     }
 }
 
@@ -104,14 +116,57 @@ pub(crate) fn mut_cull_column(policy: crate::engine::config::MutationCullPolicy)
     match policy {
         P::LeastFit => CULL_MUT_LEAST_FIT,
         P::Random => CULL_MUT_RANDOM,
-        P::MostTickets => CULL_MUT_MOST_TICKETS,
+        P::MostTicketsProb => CULL_MUT_MOST_TICKETS,
         P::LeastFitMostUpdates => CULL_MUT_SPENT,
+        P::MostFit => CULL_MUT_MOST_FIT,
+        P::MostFitLeastUpdates => CULL_MUT_MOST_FIT_LEAST_UPDATES,
+        P::Fitness => CULL_MUT_FITNESS,
+        P::InverseFitness => CULL_MUT_INVERSE_FITNESS,
     }
 }
 
 /// The legend row for one cull column: what `V` ranks, under the policy this channel is set to,
 /// so the table says WHICH net the next slot takes and why.
-fn cull_legend(channel: &str, policy: &str, probation: usize) -> String {
+fn cull_legend(channel: &str, policy: &str, probation: usize, shield_rank_one: bool) -> String {
+    let rank_clause = if shield_rank_one {
+        ", the net holding RANK 1 of the live ranking is exempt for the whole run (the champion \
+         seat moves with the place, so whoever stands first is what no cull may spend)"
+    } else {
+        ", rank 1 is cullable like every other row (rank-one immunity is off)"
+    };
+    let tail = format!(
+        "The policy is `{policy}`; a net inside its channel probation ({probation} updates) is \
+         exempt and cannot be taken{rank_clause}, and `na` = not graded (no reading, born shield, \
+         lottery off)"
+    );
+    // The fitness-draw arms print each net's chance `P` and mark the seeded draw's victim with
+    // `←`; `random` still prints `na` (its dice belong to the roll's own clock).
+    let draw = match policy {
+        "random" => Some("a uniform draw over every cullable net"),
+        _ => None,
+    };
+    if let Some(draw) = draw {
+        return format!(
+            "`V`: no ranking — the `{channel}` channel's next victim is {draw}, so every cullable \
+             net reads `na` and the `←` mark is not used. {tail}"
+        );
+    }
+    if policy == "fitness" || policy == "inverse-fitness" {
+        let weight = if policy == "fitness" {
+            "`Fm⁺` (the fitter the net, the larger its slice)"
+        } else {
+            "`(1 − Fm⁺)` (the weaker the net, the larger its slice)"
+        };
+        return format!(
+            "`P`: this net's chance to be the `{channel}` channel's next victim — the draw weights \
+             every cullable net with a reading by {weight}, so `P = weight ÷ Σ weights` over the \
+             cullable field; every cullable net keeps a positive chance, and a flat field draws \
+             uniformly (`1/n`). The policy is `{policy}`; a net inside its channel probation \
+             ({probation} updates) is exempt and cannot be taken{rank_clause}, and `na` = not \
+             graded (no reading, born shield) · `←` marks the row the seeded draw picks next \
+             (crossover rolls run before mutation, so the two marks never name the same net)"
+        );
+    }
     let criterion = match policy {
         // Every criterion carries the same worked example, one decimal in and two out, so the
         // number in the cell can be redone in your head with the row's own two places.
@@ -120,35 +175,35 @@ fn cull_legend(channel: &str, policy: &str, probation: usize) -> String {
              stayed weak ranks exactly like a newborn that has never been paid (one decimal: \
              `V = 0.90` = a net holding the field's worst place)"
         }
+        "most-fit" => {
+            "`V = Fm⁺`: the strongest net leaves. There is no updates term, so a fresh strong net \
+             ranks like one that trained and stayed strong (one decimal: `V = 0.90` = a net holding \
+             the field's best place)"
+        }
         "least-fit-most-updates" => {
             "`V = Fm⁻ × (1 − Um⁻)`: the weak net that has ALREADY spent its updates leaves. A weak \
              newborn ranks BELOW it, because the lottery has not paid it yet (one decimal: \
              `0.7 × 0.8 ≈ 0.56` = a bad place times a spent budget; the products are the row's own \
              `Fm⁻` and `1 − Um⁻`, rounded)"
         }
-        "most-tickets" => {
+        "most-fit-least-updates" => {
+            "`V = Fm⁺ × Um⁻`: the strong net that has spent the FEWEST updates leaves. A strong \
+             net the lottery has already paid ranks below it (one decimal: `0.7 × 0.8 ≈ 0.56` = a \
+             good place times a fresh budget; the products are the row's own `Fm⁺` and `Um⁻`, \
+             rounded)"
+        }
+        "most-tickets-prob" => {
             "`V = T`: the coin's own favourite leaves — the highest ticket chance in the field (one \
              decimal: `0.3 + 0.5 × 0.4 ≈ 0.50` = the band's floor plus its span times the place)"
         }
-        _ => "no ranking: the victim is a uniform draw, so every cullable net reads `na`",
-    };
-    // A `random` arm has no ranking, so it has nothing to point at: the draw happens at the roll's
-    // own clock, and every cullable net prints `na`.
-    let mark = if policy == "random" {
-        ""
-    } else {
-        " · `←` marks the FIRST row this channel takes — this clock's roll if it deals one, \
-         otherwise the next deal's; crossover rolls run before mutation, so the two marks never \
-         name the same net"
+        _ => "no ranking: every cullable net reads `na`",
     };
     format!(
         "`V`: the score the `{channel}` channel's cull evicts the HIGHEST of (the VICTIM score — \
          graded clock — so the next slot this channel needs takes that row. {criterion}. Never \
-         confused with `age (A)`, which counts clocks. The policy is `{policy}`; a net inside its \
-         channel probation ({probation} updates) is exempt and cannot be taken, the net holding \
-         RANK 1 of the live ranking is exempt for the whole run (the champion seat moves with the \
-         place, so whoever stands first is what no cull may spend), and `na` = not graded (no \
-         reading, born shield, lottery off){mark}"
+         confused with `age (A)`, which counts clocks. {tail} · `←` marks the FIRST row this \
+         channel takes — this clock's roll if it deals one, otherwise the next deal's; crossover \
+         rolls run before mutation, so the two marks never name the same net"
     )
 }
 
@@ -303,6 +358,8 @@ pub(crate) struct LegendCtx<'a> {
     /// column's header and legend row names the criterion the channel actually ranks on.
     pub(crate) cross_cull: crate::engine::config::CrossCullPolicy,
     pub(crate) mut_cull: crate::engine::config::MutationCullPolicy,
+    /// Whether rank 1 is cull-immune (`set_pop_shield_rank_one`).
+    pub(crate) shield_rank_one: bool,
 
     /// The last clock the lottery dealt — which clock the ticket column is read
     /// against.
@@ -470,6 +527,7 @@ pub(crate) fn stop_legend_rows(ctx: &LegendCtx<'_>) -> Vec<(String, String)> {
                 "crossover",
                 &ctx.cross_cull.to_string(),
                 ctx.crossover_probation,
+                ctx.shield_rank_one,
             ),
         ),
         (
@@ -478,6 +536,7 @@ pub(crate) fn stop_legend_rows(ctx: &LegendCtx<'_>) -> Vec<(String, String)> {
                 "mutation",
                 &ctx.mut_cull.to_string(),
                 ctx.mutation_probation,
+                ctx.shield_rank_one,
             ),
         ),
         (
@@ -562,6 +621,7 @@ mod stop_legend_tests {
             legs: crate::engine::config::TrainTicket::MostFit,
             cross_cull: crate::engine::config::CrossCullPolicy::LeastFit,
             mut_cull: crate::engine::config::MutationCullPolicy::LeastFit,
+            shield_rank_one: false,
             dealt_clock: 0,
             p_min: 0.0,
             p_max: 1.0,

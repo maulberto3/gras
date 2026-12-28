@@ -51,7 +51,7 @@ impl RaceConfigBuilder {
         self
     }
 
-    /// ANTI-CHAMPION dump (default `false`): `true` writes `worst-<hash>-<fitness>.md` for the `champion_count` nets ranked by `spent` (`Fm⁻ × (1 − Um)`, the cull's own…
+    /// ANTI-CHAMPION dump (default `false`): `true` writes `worst-<rank>-<hash>-<fitness>.md` for the `champion_count` nets ranked by `spent` (`Fm⁻ × (1 − Um)`, the cull's own…
     pub fn set_worst_save_topology(mut self, enabled: bool) -> Self {
         self.cfg.run.worst_save_topology = enabled;
         self

@@ -78,7 +78,7 @@ struct Cli {
     #[arg(long, value_name = "DIR")]
     data_dir: Option<PathBuf>,
 
-    /// Adam step size. Omitted, the source run's `learning_rate`.
+    /// Learning rate (the optimizer step size). Omitted, the source run's `learning_rate`.
     #[arg(long, value_name = "F32")]
     lr: Option<f32>,
 
@@ -254,7 +254,8 @@ fn run(cli: &Cli) -> Result<(), String> {
         header.run_seed,
         batch_size,
         PoolSplit::of(&dataset, eval_share, header.run_seed),
-    );
+    )
+    .with_batch_resample(header.config.batch_resample);
 
     // STEP 3 — the trainer, rebuilt from the recorded recipe.
     let mut trainer = NlpTrainer::new()
