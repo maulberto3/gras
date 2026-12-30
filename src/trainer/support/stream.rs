@@ -376,8 +376,7 @@ impl BatchStream {
                 }
                 // Fill any quota lost to an empty class, then shuffle the row order so class
                 // order cannot shape the batch.
-                let nonempty: Vec<&Vec<i64>> =
-                    groups.iter().filter(|g| !g.is_empty()).collect();
+                let nonempty: Vec<&Vec<i64>> = groups.iter().filter(|g| !g.is_empty()).collect();
                 while indices.len() < self.batch_size && !nonempty.is_empty() {
                     let g = nonempty[rng.usize(0..nonempty.len())];
                     indices.push(g[rng.usize(0..g.len())]);
@@ -617,9 +616,7 @@ mod tests {
     #[test]
     fn resample_draws_a_fresh_random_batch_each_clock() {
         let ds = small_dataset();
-        let mk = || {
-            BatchStream::new(99, 8, PoolSplit::of(&ds, 0.25, 99)).with_batch_resample(true)
-        };
+        let mk = || BatchStream::new(99, 8, PoolSplit::of(&ds, 0.25, 99)).with_batch_resample(true);
         let s = mk();
         let rows = |step: u64, attempt: u64| {
             let (x, _) = s.train_batch_at(&ds, step, attempt).unwrap();
@@ -638,10 +635,8 @@ mod tests {
             let (x, _) = s.train_batch(&ds, step).unwrap();
             let vals = x.to_f32_vec().unwrap();
             let row_len = vals.len() / 8;
-            let batch_rows: Vec<Vec<f32>> = vals
-                .chunks_exact(row_len)
-                .map(|r| r.to_vec())
-                .collect();
+            let batch_rows: Vec<Vec<f32>> =
+                vals.chunks_exact(row_len).map(|r| r.to_vec()).collect();
             if batch_rows
                 .iter()
                 .enumerate()
