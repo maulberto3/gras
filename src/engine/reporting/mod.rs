@@ -880,8 +880,9 @@ impl CoreEngine {
                     self.train_lottery_spent_fraction(hash, Some(frame), score)
                 }
                 CrossCullPolicy::MostFit => Some(self.cull_goodness(hash, frame, score)?),
-                CrossCullPolicy::MostFitLeastUpdates => self
-                    .train_lottery_most_fit_least_updates_fraction(hash, Some(frame), score),
+                CrossCullPolicy::MostFitLeastUpdates => {
+                    self.train_lottery_most_fit_least_updates_fraction(hash, Some(frame), score)
+                }
                 CrossCullPolicy::Fitness | CrossCullPolicy::InverseFitness => None,
             },
             CullChannel::Mutation => match self.config.evolution.mutation_cull_policy {
@@ -894,8 +895,9 @@ impl CoreEngine {
                     self.train_lottery_spent_fraction(hash, Some(frame), score)
                 }
                 MutationCullPolicy::MostFit => Some(self.cull_goodness(hash, frame, score)?),
-                MutationCullPolicy::MostFitLeastUpdates => self
-                    .train_lottery_most_fit_least_updates_fraction(hash, Some(frame), score),
+                MutationCullPolicy::MostFitLeastUpdates => {
+                    self.train_lottery_most_fit_least_updates_fraction(hash, Some(frame), score)
+                }
                 MutationCullPolicy::Fitness | MutationCullPolicy::InverseFitness => None,
             },
         }
@@ -967,8 +969,7 @@ impl CoreEngine {
                 .iter()
                 .filter(|h| !taken.contains(*h))
                 .filter(|h| {
-                    !(self.config.population.shield_rank_one
-                        && Some(h.as_str()) == top.as_deref())
+                    !(self.config.population.shield_rank_one && Some(h.as_str()) == top.as_deref())
                 })
                 .filter_map(|h| {
                     let score = self.ranking_score_of(h);
