@@ -462,7 +462,8 @@ mod tests {
             0,
         );
         assert_eq!(ranked, vec![1, 2, 0], "the field, best-first");
-    }     /// `roulette-updates` weights parents by BOTH fit and training: the places multiply, fitness
+    }
+    /// `roulette-updates` weights parents by BOTH fit and training: the places multiply, fitness
     /// follows the run's direction, more updates pays, and a flat factor is neutral.
     #[test]
     fn roulette_updates_weighs_fitness_and_updates_together() {
@@ -481,7 +482,10 @@ mod tests {
         // A fit-but-untrained net and a weak-but-trained net: the middle net is both moderate.
         let w = roulette_updates_weights(&[2.0, 1.0, 0.0], &[0, 100, 100], Direction::Maximize);
         assert!(w[1] > w[0] && w[1] > w[2], "{w:?}");
-        assert!(w[0] > 0.0 && w[2] > 0.0, "every net keeps a positive slice: {w:?}");
+        assert!(
+            w[0] > 0.0 && w[2] > 0.0,
+            "every net keeps a positive slice: {w:?}"
+        );
 
         // The two parents are drawn from those weights, distinct, and reproducible by seed.
         let mut a = fastrand::Rng::with_seed(17);
@@ -503,7 +507,10 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(first.len(), 2);
         assert_ne!(first[0], first[1]);
-        assert_eq!(SelectionMethod::RouletteUpdates.to_string(), "roulette-updates");
+        assert_eq!(
+            SelectionMethod::RouletteUpdates.to_string(),
+            "roulette-updates"
+        );
     }
 
     // Roulette sanity: the wheel must be biased toward higher-ranked nets
