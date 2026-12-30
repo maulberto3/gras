@@ -77,14 +77,17 @@ better, so rank 1 holds the largest centre._
 
 | net | window centre | rank |
 |---|---:|---:|
-| A | 0.2500 | 1 |
-| B | 0.2500 | 2 |
-| C | 0.2344 | 3 |
-| D | 0.2188 | 4 |
+| A | 0.2188 | 1 |
+| B | 0.2188 | 2 |
+| C | 0.1875 | 3 |
+| D | 0.1719 | 4 |
 <!-- /gen:leaders -->
 
 Ten nets means ten of these numbers, recomputed as readings arrive. Nothing is
 averaged across nets, and no net is compared on a batch another net did not see.
+By default each clock draws a fresh random train batch with replacement;
+`set_batch_resample(false)` (CLI `--batch-resample false`) walks one shuffled
+pass round-robin instead.
 
 ### Layer 3 — Now a ranking, and a way out
 
@@ -160,6 +163,10 @@ reading. (Set `learn_only` and it still acts and is measured, just without the
 weight update.) So the honest version of "everyone keeps learning" is: **the
 field keeps being measured, and the ticket decides who gets to improve.**
 
+A ticket cap (`set_train_ticket_max`, CLI `--ticket-max`) limits the share of
+the graded field that may win a ticket in one clock: `1.0` in the crate means
+no cap, and the examples default to `0.25`.
+
 If you want the constant-training behaviour, set `p_min = 1.0`; that is the
 off-switch for the whole lottery. The band, the legs and the learn-only mode are
 all knobs, not hard-coded choices.
@@ -185,14 +192,14 @@ config, trainer recipe), `history.csv` (every measured clock), `nets/<hash>.json
 (the ranking the next run can inherit).
 
 <!-- gen:artifacts -->
-_From the same run as the table above: 46 rows over 10 clocks._
+_From the same run as the table above: 48 rows over 10 clocks._
 
 | artifact | what it holds | this run |
 |---|---|---:|
 | `engine.json` | seed, config, trainer recipe | seed 13827759280116606227, 10 clocks |
-| `history.csv` | one row per live net per clock | 46 rows |
+| `history.csv` | one row per live net per clock | 48 rows |
 | `nets/<hash>.json` | the blueprints | 10 files |
-| `final-field.csv` | the stopping table | 10 rows — 8 ranked, 2 unmeasured; top `F = 0.2500` |
+| `final-field.csv` | the stopping table | 10 rows — 8 ranked, 2 unmeasured; top `F = 0.2188` |
 | `champions.json` | the ranking the next run can inherit | 1 |
 <!-- /gen:artifacts -->
 
@@ -305,6 +312,11 @@ drops the residual SwiGLU block for the historical attention-only body,
   linear ramp; fitness is unchanged), `--lr-schedule cosine(0.1)` picks the
   schedule, `--sample 0.8` draws each checkpoint generation card from the net's
   softmax, and the final stop cards always show greedy (`0`) beside sampled `T=1`.
+  The corpus can be prepared first (`--lowercase` is on by default; `--ascii-only`,
+  `--strip-markdown`, `--vocab-min-count` and `--keep-chars` are optional), and
+  `--heads-pool` (default `1,2,4,8`) searches only head counts that divide the
+  node width with an even slice per head. The block roadmap is in
+  [`LLM_ARCHITECTURE_ROADMAP.md`](LLM_ARCHITECTURE_ROADMAP.md).
 - API docs: **https://docs.rs/gras** · repository:
   **https://github.com/maulberto3/gras**
 
