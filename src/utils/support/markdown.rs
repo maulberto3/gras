@@ -649,10 +649,7 @@ mod tests {
         assert!(!net.recur_outer);
         let md = topology_markdown(&g, Some(&net));
         assert!(md.contains("1 hidden node loop"), "{md}");
-        assert!(
-            md.contains("`in_dim` is the widest output width"),
-            "{md}"
-        );
+        assert!(md.contains("`in_dim` is the widest output width"), "{md}");
         assert!(
             md.contains("network-level loop stays off because the input is an embedding"),
             "{md}"
