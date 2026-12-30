@@ -145,6 +145,11 @@ the rest list one concept at a time, and `gras.defaults()` is every numeric
 default a fresh `RaceConfig()` holds. An unknown name is refused when the engine
 is built — before the first step — with the valid set in the message.
 
+The latest engine controls are also available on `RaceConfig`:
+`train_ticket_max` (`1.0` = no cap), `shield_rank_one` (`False`),
+`batch_resample` (`True`), and `evolve_every_fitness` (`0.0` = off).
+They are included in `gras.defaults()` and recorded in `engine.json`.
+
 ## Determinism is the product
 
 Same seed + same config ⇒ the same run, on the same build: the same

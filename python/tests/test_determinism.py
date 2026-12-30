@@ -157,6 +157,12 @@ def check_engine_knobs() -> None:
         "least-fit-most-updates",
     ), cfg
     assert cfg.crossover_selection == "roulette-updates", cfg
+    # New engine controls mirror the Rust defaults: no ticket cap, rank 1 cullable,
+    # fresh random batch per clock, and no fitness pace.
+    assert cfg.train_ticket_max == 1.0, cfg
+    assert cfg.shield_rank_one is False, cfg
+    assert cfg.batch_resample is True, cfg
+    assert cfg.evolve_every_fitness == 0.0, cfg
     assert cfg.activation_pool == [] and cfg.feature_split is None, cfg
     # The topology shape behind the width range: `None` means the crate's range
     # (2..=15 for node count and both fans), and dropout is the crate's 0.25.
@@ -198,6 +204,10 @@ def check_engine_knobs() -> None:
             standardize_op_pool=["layernorm"],
             feature_split="exclusive",
             trace_file=True,
+            train_ticket_max=0.25,
+            shield_rank_one=True,
+            batch_resample=False,
+            evolve_every_fitness=0.05,
             run_name="knob-check",
         )
         assert RaceEngine(DATA_DIR, cfg, seed=13, run_dir=tmp).run() == "MaxSteps"
@@ -211,6 +221,10 @@ def check_engine_knobs() -> None:
         assert sub["mutation_cull_policy"] == "least-fit", sub
         assert sub["crossover_selection"].startswith("tournament"), sub
         assert sub["crossover_ops_pool"] == ["uniform"], sub
+        assert abs(sub["train_ticket_max"] - 0.25) < 1e-6, sub
+        assert sub["shield_rank_one"] is True, sub
+        assert sub["batch_resample"] is False, sub
+        assert abs(sub["evolve_every_fitness"] - 0.05) < 1e-6, sub
         # Durability + probation, also under `config`.
         assert sub["checkpoint_every"] == 3, sub
         assert sub["mutation_probation_steps"] == 2, sub
@@ -281,6 +295,7 @@ def check_defaults_agree() -> None:
         "selection_metrics": cfg.selection_metrics,
         "train_merit_p_min": cfg.train_merit_p_min,
         "train_merit_p_max": cfg.train_merit_p_max,
+        "train_ticket_max": cfg.train_ticket_max,
         "train_ticket": cfg.train_ticket,
         "train_merit_learn_only": cfg.train_merit_learn_only,
         "init_probation_steps": cfg.init_probation_steps,
@@ -291,7 +306,9 @@ def check_defaults_agree() -> None:
         "crossover_ops_pool": cfg.crossover_ops_pool,
         "crossover_share": cfg.crossover_share,
         "mutation_share": cfg.mutation_share,
+        "evolve_every_fitness": cfg.evolve_every_fitness,
         "crossover_fitter_base": cfg.crossover_fitter_base,
+        "shield_rank_one": cfg.shield_rank_one,
         "mutation_probation_steps": cfg.mutation_probation_steps,
         "crossover_probation_steps": cfg.crossover_probation_steps,
         "hidden_dim_stride": cfg.hidden_dim_stride,
@@ -300,6 +317,7 @@ def check_defaults_agree() -> None:
         "standardize_op_pool": cfg.standardize_op_pool,
         "csv_export": cfg.csv_export,
         "trace_file": cfg.trace_file,
+        "batch_resample": cfg.batch_resample,
         "save_weights_at_stop": cfg.save_weights_at_stop,
         "save_optim": cfg.save_optim,
         "worst_save_topology": cfg.worst_save_topology,
