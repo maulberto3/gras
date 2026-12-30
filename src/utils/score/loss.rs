@@ -173,9 +173,7 @@ fn next_token_nll_weighted_impl(
             let ids = y.data().to_i64_vec()?;
             ids.iter()
                 .enumerate()
-                .map(|(i, &id)| {
-                    weights.get(id as usize).copied().unwrap_or(0.0) * pos[i % time]
-                })
+                .map(|(i, &id)| weights.get(id as usize).copied().unwrap_or(0.0) * pos[i % time])
                 .collect()
         }
         None => {
@@ -218,11 +216,7 @@ pub fn next_token_weighted_nll_loss(
 /// [`position_weights`]): later positions, which have more left context, can
 /// count more while earlier positions still contribute. `blend = 0` is the
 /// plain equal-position NLL.
-pub fn next_token_position_nll_loss(
-    pred: &Variable,
-    y: &Variable,
-    blend: f32,
-) -> Result<Variable> {
+pub fn next_token_position_nll_loss(pred: &Variable, y: &Variable, blend: f32) -> Result<Variable> {
     next_token_nll_weighted_impl(pred, y, None, blend)
 }
 

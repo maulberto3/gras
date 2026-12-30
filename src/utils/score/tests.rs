@@ -281,8 +281,14 @@ fn position_weighted_nll_is_plain_at_zero_and_weights_later_positions_more() {
         .data()
         .item()
         .unwrap() as f32;
-    assert!(got > plain, "later position has the larger loss: {got} vs {plain}");
-    assert!((got - expected).abs() < 1e-5, "expected {expected}, got {got}");
+    assert!(
+        got > plain,
+        "later position has the larger loss: {got} vs {plain}"
+    );
+    assert!(
+        (got - expected).abs() < 1e-5,
+        "expected {expected}, got {got}"
+    );
 }
 
 /// Token-frequency and position weights multiply per position and share one
@@ -301,7 +307,10 @@ fn weighted_nll_with_position_multiplies_both_weights() {
         .data()
         .item()
         .unwrap() as f32;
-    assert!((got - expected).abs() < 1e-5, "expected {expected}, got {got}");
+    assert!(
+        (got - expected).abs() < 1e-5,
+        "expected {expected}, got {got}"
+    );
 }
 
 #[test]
