@@ -547,8 +547,14 @@ mod tests {
         }
         g.nodes.push(Node::new_output(6, 2, 1));
         let wire = |from: usize, from_index: usize, to: usize, to_index: usize| Connection {
-            from: Port { node: from, index: from_index },
-            to: Port { node: to, index: to_index },
+            from: Port {
+                node: from,
+                index: from_index,
+            },
+            to: Port {
+                node: to,
+                index: to_index,
+            },
         };
         for c in [
             wire(0, 0, 1, 0),
@@ -569,7 +575,10 @@ mod tests {
             .lines()
             .find(|l| l.trim_start().starts_with("n0_o1 → n5_i0"))
             .expect("the input → late-id wire is listed");
-        assert!(thin.contains("·· (1)") && !thin.contains("long jump"), "{thin}");
+        assert!(
+            thin.contains("·· (1)") && !thin.contains("long jump"),
+            "{thin}"
+        );
 
         let thick = out
             .lines()
