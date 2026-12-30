@@ -3,13 +3,14 @@
 use std::path::PathBuf;
 
 use gras::engine::config::{
-    DEFAULT_CHECKPOINT_EVERY, DEFAULT_CROSSOVER_FITTER_BASE, DEFAULT_CROSSOVER_PROBATION_STEPS,
-    DEFAULT_CROSSOVER_SHARE, DEFAULT_INIT_PROBATION_STEPS, DEFAULT_MEAN_TYPE,
-    DEFAULT_MUTATION_NOVELTY_DRAWS, DEFAULT_MUTATION_NOVELTY_MIN, DEFAULT_MUTATION_PROBATION_STEPS,
-    DEFAULT_MUTATION_SHARE, DEFAULT_POLICY_SCOPED_FITNESS, DEFAULT_RECOVERY_RETRIES,
-    DEFAULT_RECOVERY_SAME_SEED, DEFAULT_RECOVERY_TOLERANCE, DEFAULT_SAVE_OPTIM,
-    DEFAULT_SAVE_WEIGHTS_AT_STOP, DEFAULT_TRAIN_MERIT_P_MAX, DEFAULT_TRAIN_MERIT_P_MIN,
-    DEFAULT_TRAIN_TICKET, DEFAULT_WORST_SAVE_TOPOLOGY, SMOOTHING_WINDOW,
+    DEFAULT_BATCH_RESAMPLE, DEFAULT_CHECKPOINT_EVERY, DEFAULT_CROSSOVER_FITTER_BASE,
+    DEFAULT_CROSSOVER_PROBATION_STEPS, DEFAULT_CROSSOVER_SHARE, DEFAULT_EVOLVE_EVERY_FITNESS,
+    DEFAULT_INIT_PROBATION_STEPS, DEFAULT_MEAN_TYPE, DEFAULT_MUTATION_NOVELTY_DRAWS,
+    DEFAULT_MUTATION_NOVELTY_MIN, DEFAULT_MUTATION_PROBATION_STEPS, DEFAULT_MUTATION_SHARE,
+    DEFAULT_POLICY_SCOPED_FITNESS, DEFAULT_RECOVERY_RETRIES, DEFAULT_RECOVERY_SAME_SEED,
+    DEFAULT_RECOVERY_TOLERANCE, DEFAULT_SAVE_OPTIM, DEFAULT_SAVE_WEIGHTS_AT_STOP,
+    DEFAULT_SHIELD_RANK_ONE, DEFAULT_TRAIN_MERIT_P_MAX, DEFAULT_TRAIN_MERIT_P_MIN,
+    DEFAULT_TRAIN_TICKET, DEFAULT_TRAIN_TICKET_MAX, DEFAULT_WORST_SAVE_TOPOLOGY, SMOOTHING_WINDOW,
 };
 use gras::evolution::selection::SelectionMethod;
 use gras::prelude::*;
@@ -72,6 +73,10 @@ pub struct PyRaceConfig {
     /// CEILING `p_max` of the ticket band: the chance the BEST-graded net gets each clock (`0.4` default).
     #[pyo3(get, set)]
     pub train_merit_p_max: f32,
+    /// Ticket CAP `ticket_max`: largest share of the graded field that may win a ticket in one
+    /// clock (`1.0` = no cap, the Rust default). The band still grades every net.
+    #[pyo3(get, set)]
+    pub train_ticket_max: f32,
     /// The lottery's two legs (`set_train_ticket`), named exactly as the Rust field:
     /// `most_fit_fewest_updates`, `least_fit_most_updates`, etc.
     #[pyo3(get, set)]
@@ -109,6 +114,10 @@ pub struct PyRaceConfig {
     /// `roulette` (fitness only) or `tournament` (K = `tournament_size`).
     #[pyo3(get, set)]
     pub crossover_selection: String,
+    /// Fitness pace: full clock batch at this much smoothed direction-aware fitness gain per
+    /// clock (`0.0` = off, the Rust default). Non-zero rolls scale with learning speed.
+    #[pyo3(get, set)]
+    pub evolve_every_fitness: f32,
     /// K for `crossover_selection="tournament"`; small K is mild pressure.
     #[pyo3(get, set)]
     pub tournament_size: usize,
@@ -149,6 +158,10 @@ pub struct PyRaceConfig {
     /// `true` (default) = a retry repeats the clock's OWN train draw, so the streak re-tests the update that fell; `false` = each retry walks to the next batch / match block…
     #[pyo3(get, set)]
     pub recovery_same_seed: bool,
+    /// Rank-one shield (`set_pop_shield_rank_one`): `true` protects whoever holds rank 1
+    /// from every cull for the whole run; `false` (Rust default) makes rank 1 cullable.
+    #[pyo3(get, set)]
+    pub shield_rank_one: bool,
 
     // ── search space ────────────────────────────────────────────────────
     /// Hidden-dim sampling range as `(min, max)` inclusive. `None` keeps the
@@ -201,6 +214,10 @@ pub struct PyRaceConfig {
     /// Write `telemetry.jsonl` (one JSON record per event, full fidelity).
     #[pyo3(get, set)]
     pub trace_file: bool,
+    /// Fresh train sample per clock: `true` (Rust default) draws a new random batch with
+    /// replacement; `false` walks the era-shuffled train pool.
+    #[pyo3(get, set)]
+    pub batch_resample: bool,
     /// Write every live net's weights at the terminal stop.
     #[pyo3(get, set)]
     pub save_weights_at_stop: bool,
@@ -288,6 +305,11 @@ impl PyRaceConfig {
         unique_source_per_target = true,
         stop_plateau = None,
         selection_metrics = Vec::new(),
+        // new engine controls (appended to keep positional arguments stable)
+        train_ticket_max = DEFAULT_TRAIN_TICKET_MAX,
+        shield_rank_one = DEFAULT_SHIELD_RANK_ONE,
+        batch_resample = DEFAULT_BATCH_RESAMPLE,
+        evolve_every_fitness = DEFAULT_EVOLVE_EVERY_FITNESS,
     ))]
     // A config's kwargs ARE its API: bundling them into an object would buy the lint nothing and cost the caller a line per knob.
     #[allow(clippy::too_many_arguments)]
@@ -346,6 +368,10 @@ impl PyRaceConfig {
         unique_source_per_target: bool,
         stop_plateau: Option<(f32, usize)>,
         selection_metrics: Vec<(String, f32)>,
+        train_ticket_max: f32,
+        shield_rank_one: bool,
+        batch_resample: bool,
+        evolve_every_fitness: f32,
     ) -> Self {
         Self {
             pop_size,
@@ -356,6 +382,7 @@ impl PyRaceConfig {
             mean_type,
             train_merit_p_min,
             train_merit_p_max,
+            train_ticket_max,
             train_ticket,
             init_probation_steps,
             drift_prob,
@@ -370,6 +397,7 @@ impl PyRaceConfig {
             crossover_cull_policy,
             mutation_cull_policy,
             crossover_selection,
+            evolve_every_fitness,
             tournament_size,
             crossover_ops_pool,
             checkpoint_every,
@@ -388,12 +416,14 @@ impl PyRaceConfig {
             feature_split_pool,
             csv_export,
             trace_file,
+            batch_resample,
             champion_save_topology,
             run_name,
             champion_previous_dir,
             recovery_retries,
             recovery_tolerance,
             recovery_same_seed,
+            shield_rank_one,
             crossover_share,
             mutation_share,
             crossover_fitter_base,
@@ -565,6 +595,11 @@ impl PyRaceConfig {
         } else {
             DEFAULT_TRAIN_MERIT_P_MAX
         };
+        cfg.lottery.train_ticket_max = if self.train_ticket_max.is_finite() {
+            self.train_ticket_max.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_TRAIN_TICKET_MAX
+        };
         // The LEGS are the rest of the band's arithmetic, so a surface that can set the ends but not the legs still cannot reproduce a run's chances.
         cfg.lottery.train_ticket = gras::engine::config::TrainTicket::parse(&self.train_ticket)
             .ok_or_else(|| {
@@ -608,6 +643,11 @@ impl PyRaceConfig {
             DEFAULT_MUTATION_SHARE
         };
         cfg.evolution.crossover_fitter_base = self.crossover_fitter_base;
+        cfg.evolution.evolve_every_fitness = if self.evolve_every_fitness.is_finite() {
+            self.evolve_every_fitness.max(0.0)
+        } else {
+            DEFAULT_EVOLVE_EVERY_FITNESS
+        };
         cfg.run.checkpoint_every = self.checkpoint_every;
         cfg.population.mutation_probation_steps = self.mutation_probation_steps;
         cfg.population.crossover_probation_steps = self.crossover_probation_steps;
@@ -618,6 +658,7 @@ impl PyRaceConfig {
             0.0
         };
         cfg.population.recovery_same_seed = self.recovery_same_seed;
+        cfg.population.shield_rank_one = self.shield_rank_one;
         if let Some(pool) = hidden_dim_pool {
             cfg.topology.hidden_dim_pool = Some(pool);
         }
@@ -665,6 +706,7 @@ impl PyRaceConfig {
         cfg.validate_search_pools().map_err(PyValueError::new_err)?;
         cfg.run.csv_export = self.csv_export;
         cfg.run.trace_file = self.trace_file;
+        cfg.run.batch_resample = self.batch_resample;
         cfg.run.save_weights_at_stop = self.save_weights_at_stop;
         cfg.run.save_optim = self.save_optim;
         cfg.run.worst_save_topology = self.worst_save_topology;
