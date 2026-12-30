@@ -41,11 +41,8 @@ impl RaceConfigBuilder {
     /// non-zero, its update count is a training gate: no rolls deal until the median net gained
     /// that many updates since the last deal.
     pub fn set_evolution_every_fitness(mut self, gain: f32) -> Self {
-        self.cfg.evolution.evolve_every_fitness = if gain.is_finite() {
-            gain.max(0.0)
-        } else {
-            0.0
-        };
+        self.cfg.evolution.evolve_every_fitness =
+            if gain.is_finite() { gain.max(0.0) } else { 0.0 };
         self
     }
 
