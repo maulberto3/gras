@@ -298,8 +298,9 @@ pub struct TopologyConfig {
     /// eli5: empty means `[linear]`, NOT "all" — attention is opt-in, because it needs a
     /// `seq_len` to size its tables and it changes what a single node can see.
     pub body_pool: Vec<String>,
-    /// Head-count pool an `attn` draw picks from (empty ⇒ `[2, 4]`). A count the node's
-    /// width cannot split evenly is repaired; an odd width falls back to `linear`.
+    /// Head-count pool an `attn` draw picks from (empty ⇒ `[2, 4]`). Only counts that
+    /// divide the node's width with an even slice per head are searched; if none fit,
+    /// the repair rule falls back, and an odd width falls back to `linear`.
     pub heads_pool: Vec<usize>,
     /// Topology template (input/output dims, hidden node ranges, dropout, etc.) shared by every individual in the run.
     pub options: crate::graph::topology::TopologyOptions,
