@@ -100,7 +100,10 @@ impl CoreEngine {
             "train_ticket_max (ticket_max)",
             fmt_cfg(recorded.train_ticket_max),
             fmt_cfg(current.lottery.train_ticket_max),
-            format!("set_train_ticket_max({})", fmt_cfg(recorded.train_ticket_max)),
+            format!(
+                "set_train_ticket_max({})",
+                fmt_cfg(recorded.train_ticket_max)
+            ),
         );
         let rec_legs = crate::engine::config::TrainTicket::parse(&recorded.train_ticket)
             .unwrap_or(crate::engine::config::DEFAULT_TRAIN_TICKET);

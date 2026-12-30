@@ -2477,16 +2477,14 @@ fn resume_warns_on_a_crossover_selection_mismatch_and_reads_legacy_as_roulette()
         .iter()
         .find(|d| d.label == "crossover_selection")
         .expect("the drift is named");
-    assert_eq!(
-        row.recorded, "roulette-updates",
-        "names the recorded draw"
-    );
+    assert_eq!(row.recorded, "roulette-updates", "names the recorded draw");
     assert_eq!(
         row.current, "tournament(size=3)",
         "names the requested draw"
     );
     assert!(
-        row.undo.contains("set_crossover_selection(roulette-updates)"),
+        row.undo
+            .contains("set_crossover_selection(roulette-updates)"),
         "{drift:?}"
     );
     drop(resumed);
@@ -3441,9 +3439,11 @@ fn the_rank_one_shield_is_off_by_default() {
     let _ = std::fs::remove_dir_all(&dir);
     let mut eng = engine(&dir, 26).unwrap();
     assert!(!eng.config.population.shield_rank_one);
-    assert!(!crate::engine::config::RaceConfig::defaults()
-        .population
-        .shield_rank_one);
+    assert!(
+        !crate::engine::config::RaceConfig::defaults()
+            .population
+            .shield_rank_one
+    );
     assert!(
         crate::engine::config::RaceConfig::builder()
             .set_pop_shield_rank_one(true)
@@ -3487,7 +3487,10 @@ fn the_rank_one_shield_is_off_by_default() {
     let mut buf = RollingBuffer::new(solo.config.ranking.smoothing_window);
     buf.push(100.0);
     *solo.rolling_fitness.get_mut(&only[0]).unwrap() = buf;
-    assert!(solo.has_cull_eligible(), "rank 1 is a cullable seat by default");
+    assert!(
+        solo.has_cull_eligible(),
+        "rank 1 is a cullable seat by default"
+    );
     assert_eq!(
         solo.select_least_fit_victim().unwrap().as_deref(),
         Some(only[0].as_str())
@@ -3686,8 +3689,14 @@ fn fitness_cull_probabilities_reach_the_stop_table_and_mark_the_draw_victim() {
                 .expect("cullable net with a reading has a chance")
         })
         .collect();
-    assert!(fit[0] > fit[1] && fit[1] > fit[2] && fit[2] > 0.0, "{fit:?}");
-    assert!(inv[2] > inv[1] && inv[1] > inv[0] && inv[0] > 0.0, "{inv:?}");
+    assert!(
+        fit[0] > fit[1] && fit[1] > fit[2] && fit[2] > 0.0,
+        "{fit:?}"
+    );
+    assert!(
+        inv[2] > inv[1] && inv[1] > inv[0] && inv[0] > 0.0,
+        "{inv:?}"
+    );
     assert!((fit.iter().sum::<f32>() - 1.0).abs() < 1e-4);
     assert!((inv.iter().sum::<f32>() - 1.0).abs() < 1e-4);
 
@@ -4435,8 +4444,14 @@ fn a_fitness_pace_scales_rolls_with_fitness_gain_per_clock() {
     };
     let fast = run_gain(&mut eng, 10.0, 40);
     let slow = run_gain(&mut eng, 1.0, 40);
-    assert!((68..=75).contains(&fast), "fast gain should reach ~72 rolls: {fast}");
-    assert!((5..=9).contains(&slow), "slow gain should reach ~7 rolls: {slow}");
+    assert!(
+        (68..=75).contains(&fast),
+        "fast gain should reach ~72 rolls: {fast}"
+    );
+    assert!(
+        (5..=9).contains(&slow),
+        "slow gain should reach ~7 rolls: {slow}"
+    );
     assert!(fast > slow * 5, "bigger fitness per clock => bigger rolls");
 
     // No clock-based escape: a flat field stays quiet for as long as it stays flat.
