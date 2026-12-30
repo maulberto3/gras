@@ -234,10 +234,7 @@ fn strip_markdown(text: &str) -> String {
             continue;
         }
         for c in line.chars() {
-            if matches!(
-                c,
-                '#' | '*' | '_' | '`' | '[' | ']' | '(' | ')' | '>' | '|'
-            ) {
+            if matches!(c, '#' | '*' | '_' | '`' | '[' | ']' | '(' | ')' | '>' | '|') {
                 out.push(' ');
             } else {
                 out.push(c);
@@ -1046,10 +1043,16 @@ mod tests {
         assert!(prepared.rebuilt);
         assert_ne!(raw.dir, prepared.dir);
         assert!(prepared.vocab.len() < raw.vocab.len());
-        assert!(prepared.vocab.chars().iter().all(|c| !c.is_ascii_uppercase()));
+        assert!(
+            prepared
+                .vocab
+                .chars()
+                .iter()
+                .all(|c| !c.is_ascii_uppercase())
+        );
 
-        let again = build_or_load_with_prep(&corpus, &root, spec, InputForm::OneHot, lower)
-            .unwrap();
+        let again =
+            build_or_load_with_prep(&corpus, &root, spec, InputForm::OneHot, lower).unwrap();
         assert!(!again.rebuilt, "the prepared cache is reusable");
         assert_eq!(again.dir, prepared.dir);
         let _ = fs::remove_dir_all(&root);
