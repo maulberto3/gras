@@ -231,7 +231,9 @@ impl MutationCullPolicy {
         match self {
             MutationCullPolicy::LeastFit => format!("lowest score of {live_before}"),
             MutationCullPolicy::Random => "random draw".to_string(),
-            MutationCullPolicy::MostTicketsProb => format!("highest ticket chance of {live_before}"),
+            MutationCullPolicy::MostTicketsProb => {
+                format!("highest ticket chance of {live_before}")
+            }
             MutationCullPolicy::LeastFitMostUpdates => format!("most spent of {live_before}"),
             MutationCullPolicy::MostFit => format!("highest score of {live_before}"),
             MutationCullPolicy::MostFitLeastUpdates => {
@@ -254,12 +256,8 @@ impl CoreEngine {
             CrossCullPolicy::MostTicketsProb => self.select_most_tickets_victim(),
             CrossCullPolicy::LeastFitMostUpdates => self.select_least_fit_most_updates_victim(),
             CrossCullPolicy::MostFit => self.select_most_fit_victim(),
-            CrossCullPolicy::MostFitLeastUpdates => {
-                self.select_most_fit_least_updates_victim()
-            }
-            CrossCullPolicy::Fitness => {
-                self.select_fitness_roulette_victim_at(clock, 0, true)
-            }
+            CrossCullPolicy::MostFitLeastUpdates => self.select_most_fit_least_updates_victim(),
+            CrossCullPolicy::Fitness => self.select_fitness_roulette_victim_at(clock, 0, true),
             CrossCullPolicy::InverseFitness => {
                 self.select_fitness_roulette_victim_at(clock, 0, false)
             }
@@ -410,13 +408,23 @@ impl CoreEngine {
         if scored.is_empty() {
             return Vec::new();
         }
-        let best = scored.iter().map(|(_, q)| *q).fold(f32::NEG_INFINITY, f32::max);
+        let best = scored
+            .iter()
+            .map(|(_, q)| *q)
+            .fold(f32::NEG_INFINITY, f32::max);
         let worst = scored.iter().map(|(_, q)| *q).fold(f32::INFINITY, f32::min);
         scored
             .into_iter()
             .map(|(h, q)| {
                 let place = Self::merit_fraction_inverted(q, best, worst, false);
-                (h, if fitter_more_likely { place } else { 1.0 - place })
+                (
+                    h,
+                    if fitter_more_likely {
+                        place
+                    } else {
+                        1.0 - place
+                    },
+                )
             })
             .collect()
     }
@@ -535,9 +543,7 @@ impl CoreEngine {
     /// the HIGHEST `Fm⁺ × Um⁻` — the strongest net that has spent the FEWEST
     /// updates (mirror of `select_least_fit_most_updates_victim`). Degrades to
     /// `select_most_fit_victim` when no net is graded.
-    pub(crate) fn select_most_fit_least_updates_victim(
-        &self,
-    ) -> TensorResult<Option<String>> {
+    pub(crate) fn select_most_fit_least_updates_victim(&self) -> TensorResult<Option<String>> {
         let Some(frame) = self.lottery_frame() else {
             return self.select_most_fit_victim();
         };

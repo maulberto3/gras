@@ -420,8 +420,7 @@ impl CoreEngine {
     /// [`Self::top_ranked_net`], read ONCE per cull decision so every candidate is
     /// measured against the same champion.
     pub(crate) fn cull_shielded(&self, hash: &str, top: Option<&str>) -> bool {
-        (self.config.population.shield_rank_one && Some(hash) == top)
-            || self.on_probation(hash)
+        (self.config.population.shield_rank_one && Some(hash) == top) || self.on_probation(hash)
     }
 
     /// The one-line detail for a roll skipped by the hard shield — shared
