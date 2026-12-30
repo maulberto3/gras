@@ -41,9 +41,8 @@ use std::path::PathBuf;
 use gras::prelude::*;
 use gras::utils::cfy;
 use gras::{
-    InputForm, NlpTrainer, Sampling, TextPrep, TextSegmentSpec,
-    build_or_load_seq_cache_with_prep, generate_text_with, next_token_accuracy,
-    next_token_mean_prob, next_token_nll,
+    InputForm, NlpTrainer, Sampling, TextPrep, TextSegmentSpec, build_or_load_seq_cache_with_prep,
+    generate_text_with, next_token_accuracy, next_token_mean_prob, next_token_nll,
 };
 
 /// The crate's own README — real English prose, no download, no licence question.
@@ -235,13 +234,13 @@ struct Cli {
     )]
     body_pool: Vec<String>,
 
-    /// Head counts an `attn` draw picks from. A count the node's width cannot split
-    /// evenly (with an even slice per head) is repaired to a smaller one.
+    /// Head counts an `attn` draw picks from. The engine searches only counts that
+    /// split the node's width evenly, with an even slice per head for rope.
     #[arg(
         long,
         value_name = "N",
         value_delimiter = ',',
-        default_value = "4",
+        default_value = "1,2,4,8",
         help_heading = "Model (NLP)"
     )]
     heads_pool: Vec<usize>,
@@ -459,12 +458,7 @@ struct Cli {
     recur: bool,
 
     /// Candidates one mutation may spend clearing the floor; the most novel refusal is taken anyway.
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = 5,
-        help_heading = "Mutation"
-    )]
+    #[arg(long, value_name = "N", default_value_t = 5, help_heading = "Mutation")]
     mutation_novelty_draws: usize,
 
     /// Characters each generation card writes (one at a time). `0` turns every
@@ -616,11 +610,16 @@ fn main() {
     } else {
         InputForm::OneHot
     };
-    let cache =
-        match build_or_load_seq_cache_with_prep(&cli.corpus, &cli.cache_dir, spec, form, prep.clone()) {
-            Ok(cache) => cache,
-            Err(e) => common::die(format!("cannot build the sequence cache: {e}")),
-        };
+    let cache = match build_or_load_seq_cache_with_prep(
+        &cli.corpus,
+        &cli.cache_dir,
+        spec,
+        form,
+        prep.clone(),
+    ) {
+        Ok(cache) => cache,
+        Err(e) => common::die(format!("cannot build the sequence cache: {e}")),
+    };
     let vocab_size = cache.vocab.len();
     println!(
         "Corpus: {} → {} tokens, V={}, segments {:?}{}",

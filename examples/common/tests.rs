@@ -158,7 +158,10 @@ fn every_engine_flag_reaches_the_built_config() {
     assert_eq!(cfg.population.recovery_tolerance, 0.5);
     assert!(!cfg.population.recovery_same_seed);
 
-    assert!(cfg.run.batch_resample, "`--batch-resample` alone must mean ON");
+    assert!(
+        cfg.run.batch_resample,
+        "`--batch-resample` alone must mean ON"
+    );
 
     // Lottery
     assert_eq!(cfg.lottery.train_merit_p_min, 0.11);
