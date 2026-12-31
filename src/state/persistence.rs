@@ -37,11 +37,10 @@ pub struct ConfigSnapshot {
     /// recorded, and the arithmetic such a run replays.
     #[serde(default)]
     pub evolve_every_updates: usize,
-    /// The pace's escape: clocks without a deal before the clock-paced count is dealt anyway.
-    /// `0` = no escape; a header written before the knob reads `0`, and with the pace off it has
-    /// no effect.
+    /// FITNESS PACE (`set_evolution_every_fitness`): full clock batch at this much smoothed
+    /// direction-aware gain in best fitness per clock. `0.0` = off (the historical default).
     #[serde(default)]
-    pub evolve_max_wait: usize,
+    pub evolve_every_fitness: f32,
     /// Crossover replacement policy (`"worst"` | `"random"`). Crossover-only —
     /// mutation channel has its own knob, recorded just below.
     pub crossover_cull_policy: String,
@@ -54,8 +53,8 @@ pub struct ConfigSnapshot {
     pub champion_count: usize,
     /// Crossover operator pool (`"one_point"`/`"uniform"`/`"one_point_tail"`); empty ⇒ all three.
     pub crossover_ops_pool: Vec<String>,
-    /// Crossover parent-selection method, as its `Display` label (`"roulette"` /
-    /// `"tournament(size=3)"`).
+    /// Crossover parent-selection method, as its `Display` label (`"roulette-updates"` /
+    /// `"roulette"` / `"tournament(size=3)"`).
     #[serde(default)]
     pub crossover_selection: String,
     /// Stop budget as configured (`None` = no limit). Duplicated at the header root;
@@ -71,6 +70,10 @@ pub struct ConfigSnapshot {
     /// (`#[serde(default)]` so pre-knob `engine.json` files still load).
     #[serde(default)]
     pub trace_file: bool,
+    /// FRESH SAMPLE per clock (`set_batch_resample`): `true` = each clock draws a new random
+    /// train batch with replacement. `#[serde(default)]` = `false`, the historical window walk.
+    #[serde(default)]
+    pub batch_resample: bool,
     /// Problem-space target (`"tabular"` | `"onecimage"` | `"threecimage"` |
     /// `"nlp"` | `"rl"`).
     pub mode: String,
@@ -110,6 +113,9 @@ pub struct ConfigSnapshot {
     /// Lottery ceiling `p_max`: the best net's chance of a ticket each clock.
     #[serde(default = "default_p_max")]
     pub train_merit_p_max: f32,
+    /// Ticket CAP `ticket_max`: the largest share of the graded field that may win a ticket in one clock (`1.0` = no cap).
+    #[serde(default = "default_ticket_max")]
+    pub train_ticket_max: f32,
     /// The lottery's legs, e.g. `most_fit_fewest_updates` (`""` = the default).
     #[serde(default)]
     pub train_ticket: String,
@@ -151,6 +157,10 @@ pub struct ConfigSnapshot {
     /// INIT PROBATION (`set_pop_init_probation_steps`): opening clocks with no culls or births.
     #[serde(default)]
     pub init_probation_steps: usize,
+    /// RANK-ONE SHIELD (`set_pop_shield_rank_one`): `true` = rank 1 of the live ranking is
+    /// cull-immune for the whole run. A header written before the knob had that shield on.
+    #[serde(default = "default_true")]
+    pub shield_rank_one: bool,
     /// Extra real updates one clock may run to recover a falling net (`0` = off).
     #[serde(default)]
     pub recovery_retries: usize,
@@ -203,7 +213,7 @@ impl ConfigSnapshot {
             crossover_share: cfg.evolution.crossover_share,
             mutation_share: cfg.evolution.mutation_share,
             evolve_every_updates: cfg.evolution.evolve_every_updates,
-            evolve_max_wait: cfg.evolution.evolve_max_wait,
+            evolve_every_fitness: cfg.evolution.evolve_every_fitness,
             crossover_cull_policy: cfg.evolution.crossover_cull_policy.to_string(),
             mutation_cull_policy: cfg.evolution.mutation_cull_policy.to_string(),
             champion_count: cfg.population.champion_count,
@@ -215,6 +225,7 @@ impl ConfigSnapshot {
             has_custom_stop: cfg.stop.custom_stop.is_some(),
             log_level: format!("{:?}", cfg.run.log_level).to_lowercase(),
             trace_file: cfg.run.trace_file,
+            batch_resample: cfg.run.batch_resample,
             mode: format!("{:?}", cfg.mode).to_lowercase(),
             batch_size,
             eval_batch_size,
@@ -234,6 +245,7 @@ impl ConfigSnapshot {
             run_name: cfg.run.run_name.clone(),
             train_merit_p_min: cfg.lottery.train_merit_p_min,
             train_merit_p_max: cfg.lottery.train_merit_p_max,
+            train_ticket_max: cfg.lottery.train_ticket_max,
             train_ticket: cfg.lottery.train_ticket.to_string(),
             train_merit_learn_only: cfg.lottery.train_merit_learn_only,
             policy_scoped_fitness: cfg.ranking.policy_scoped_fitness,
@@ -249,6 +261,7 @@ impl ConfigSnapshot {
             mutation_probation_steps: cfg.population.mutation_probation_steps,
             crossover_probation_steps: cfg.population.crossover_probation_steps,
             init_probation_steps: cfg.population.init_probation_steps,
+            shield_rank_one: cfg.population.shield_rank_one,
             recovery_retries: cfg.population.recovery_retries,
             recovery_tolerance: cfg.population.recovery_tolerance,
             recovery_same_seed: cfg.population.recovery_same_seed,
@@ -824,6 +837,12 @@ fn default_p_max() -> f32 {
     1.0
 }
 
+/// Serde default for [`ConfigSnapshot::train_ticket_max`]: no cap, which is what every header
+/// written before the knob meant.
+fn default_ticket_max() -> f32 {
+    1.0
+}
+
 // ── Per-net state (nets/<hash>.json) ──────────────────────────────────────
 
 /// The last-known state of one live net, written to `nets/<hash>.json` and overwritten each
@@ -849,7 +868,7 @@ pub struct NetState {
     /// Why it left (`"crossover-lowest-fitness"` | `"crossover-random"` | `"crossover-highest-ticket-chance"` |
     /// `"crossover-lowest-fitness-most-updates"` | `"immigrant-slot"` — the crossover arm names
     /// the cull policy that chose it). These are FROZEN record IDs, not the policy spellings a
-    /// user types: `least_fit`/`most_tickets`/`least_fit_most_updates` are the flags, and a
+    /// user types: `least_fit`/`most_tickets_prob`/`least_fit_most_updates` are the flags, and a
     /// tombstone from any run keeps the tag it was written with.
     #[serde(default)]
     pub cull_reason: Option<String>,
@@ -1601,10 +1620,9 @@ mod tests {
         assert_eq!(snap.crossover_cull_policy, "random");
         assert_eq!(snap.mutation_cull_policy, "least-fit-most-updates");
         // …and the default run records the policy each channel ACTUALLY culls with: the spent arm
-        // on crossover (accountability for a net that already had its updates) and the strict
-        // minimum on mutation (an immigrant replaces a random draw, never a leader).
+        // on both channels (accountability for a net that already had its updates).
         let dflt = ConfigSnapshot::from_config(&RaceConfig::defaults(), None, None);
-        assert_eq!(dflt.mutation_cull_policy, "least-fit");
+        assert_eq!(dflt.mutation_cull_policy, "least-fit-most-updates");
         assert_eq!(dflt.crossover_cull_policy, "least-fit-most-updates");
     }
 
@@ -1649,6 +1667,15 @@ mod tests {
     fn a_pre_field_header_reads_the_legacy_mutation_policy() {
         let legacy: ConfigSnapshot = serde_json::from_str("{}").expect("empty snapshot loads");
         assert_eq!(legacy.mutation_cull_policy, "worst");
+        // A pre-knob header ran with rank-1 immunity on; a fresh snapshot records the new default.
+        assert!(legacy.shield_rank_one);
+        let mut cfg = crate::engine::config::RaceConfig::defaults();
+        assert!(
+            !ConfigSnapshot::from_config(&cfg, None, None).shield_rank_one,
+            "new runs default the rank-one shield off"
+        );
+        cfg.population.shield_rank_one = true;
+        assert!(ConfigSnapshot::from_config(&cfg, None, None).shield_rank_one);
         // The container-level `serde(default)` must not win over the field default.
         let explicit: ConfigSnapshot = serde_json::from_str(r#"{"mutation_cull_policy":"random"}"#)
             .expect("explicit policy loads");
@@ -1729,7 +1756,7 @@ mod tests {
         use crate::evolution::selection::SelectionMethod;
         let snapshot =
             ConfigSnapshot::from_config(&crate::engine::config::RaceConfig::defaults(), None, None);
-        assert_eq!(snapshot.crossover_selection, "roulette");
+        assert_eq!(snapshot.crossover_selection, "roulette-updates");
         // Round-trips at a non-default method…
         let mut cfg = crate::engine::config::RaceConfig::defaults();
         cfg.evolution.crossover_selection = SelectionMethod::Tournament { tournament_size: 4 };

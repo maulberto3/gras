@@ -192,8 +192,9 @@ impl RaceConfigBuilder {
         self
     }
 
-    /// Head counts an `attn` draw picks from (empty ⇒ the default pool). A count the
-    /// node's width cannot split evenly is repaired at build; an odd width stays dense.
+    /// Head counts an `attn` draw picks from (empty ⇒ the default pool). Only counts
+    /// that divide the node's width with an even slice per head are searched; if none
+    /// fit, the repair rule falls back, and an odd width stays dense.
     pub fn set_topology_heads_pool<I>(mut self, pool: I) -> Self
     where
         I: IntoIterator<Item = usize>,

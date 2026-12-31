@@ -1,15 +1,17 @@
-//! The engine-side CLI both examples run with: one `clap::Args` struct, flattened
+//! The engine-side CLI the race examples run with: one `clap::Args` struct, flattened
 //! into each example's `Cli` so a shared flag has ONE declaration and ONE home for
-//! its default, plus the wiring both runs do identically (log sinks, the seed draw,
+//! its default, plus the wiring the runs do identically (log sinks, the seed draw,
 //! parent selection, the engine-knob chain). Flags whose default or meaning differ
 //! per example stay inline there.
 //!
-//! Flags are grouped with `help_heading` in ONE order, and the examples reuse the
-//! same heading strings so their own flags land in those sections:
+//! Flags are grouped with `help_heading`, and the examples reuse the same heading
+//! strings so their own flags land in the shared sections. Clap orders sections by
+//! first appearance, so each example declares its own sections (`Run`, `Stop`, `Data`,
+//! `Challenge`, `Model (...)`, `Policy (RL)`, and its Train-only flags) BEFORE the
+//! flattened shared block; the shared sections then keep this order:
 //!
-//! `Run` → `Data` → `Stop` → `Challenge` → `Model` → `Policy` → `Train` →
-//! `Tickets (lottery)` → `Culling & pace` → `Ranking` → `Crossover` → `Mutation` →
-//! `Search space` → `Elites & artifacts` → `Inference`.
+//! `Train` → `Tickets (lottery)` → `Culling & pace` → `Ranking` → `Crossover` →
+//! `Mutation` → `Search space` → `Elites & artifacts` → `Inference`.
 //!
 //! A channel's knobs sit with the channel: `Crossover` holds its turnover, victim
 //! policy, shield, parent draw and operator pool; `Mutation` holds the same for the
@@ -34,10 +36,10 @@ pub const POP: usize = 50;
 /// a deadline, so the budget is the backstop, not the plan.
 pub const RACE_STEPS: usize = 50;
 
-/// Crossover turnover: the share of the live field replaced per clock, dealt as `round(share × pop)` rolls — the crate default, so an example run turns over at the pace a library run does.
+/// Crossover turnover: the share of the live field replaced per deal, dealt as `round(share × pop)` rolls — the crate default, so an example run turns over at the pace a library run does.
 pub const CROSSOVER_TURNOVER: f32 = 0.1;
 
-/// MUTATION turnover default, the mutation channel's own share of the field per clock — the crate
+/// MUTATION turnover default, the mutation channel's own share of the field per deal — the crate
 /// default's 2:1 split (a tenth by crossover, a twentieth by mutation).
 pub const MUTATION_TURNOVER: f32 = 0.05;
 
@@ -117,6 +119,19 @@ pub struct EngineArgs {
     #[arg(long, value_name = "N", default_value_t = CHECKPOINT_EVERY, help_heading = "Run")]
     pub checkpoint_every: usize,
 
+    /// FRESH SAMPLE per clock (default ON): each clock draws its train batch at random from the
+    /// train pool with replacement, so every clock mixes rows from random places; pass
+    /// `--batch-resample false` to walk the era's shuffled pool round-robin instead.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = true,
+        help_heading = "Run"
+    )]
+    pub batch_resample: bool,
+
     /// Weight precision every net is built at: `f32` (the default and the only
     /// precision the parity tests cover) or `bf16` (half the bytes per parameter).
     /// Weights, checkpoints and `engine.json` all carry it; a resume rebuilds at the
@@ -149,6 +164,15 @@ pub struct EngineArgs {
         help_heading = "Tickets (lottery)"
     )]
     pub ticket_p_max: f32,
+
+    /// TICKET CAP `ticket_max`: the largest share of the graded field that may win a ticket in one clock (examples default 0.25; 1.0 = no cap).
+    #[arg(
+        long,
+        value_name = "SHARE",
+        default_value_t = 0.25,
+        help_heading = "Tickets (lottery)"
+    )]
+    pub ticket_max: f32,
 
     /// Lottery legs: which fit place pays the most and which updates side it multiplies in; a typo is a CLI error.
     #[arg(
@@ -184,6 +208,19 @@ pub struct EngineArgs {
         help_heading = "Culling & pace"
     )]
     pub init_probation: usize,
+
+    /// Rank-one shield: `true` makes the net holding rank 1 of the live ranking cull-immune
+    /// for the whole run (the shield follows the place, not the identity). Default `false`:
+    /// rank 1 is cullable like every other net.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = false,
+        help_heading = "Culling & pace"
+    )]
+    pub shield_rank_one: bool,
 
     /// Recovery updates: extra real updates inside one clock after a worse reading (`0` = off).
     #[arg(
@@ -221,20 +258,23 @@ pub struct EngineArgs {
     #[arg(
         long,
         value_name = "UPDATES",
-        default_value_t = 5,
+        default_value_t = 20,
         help_heading = "Culling & pace"
     )]
     pub evolve_every_updates: usize,
 
-    /// The pace's escape: after this many clocks with nothing dealt, deal the clock-paced count
-    /// anyway, so a field that has stopped learning cannot freeze evolution. `0` = no escape.
+    /// FITNESS PACE (`0` = off): scale the two turnovers with the field's learning speed in
+    /// fitness per clock. A gain of this much per clock (direction-aware, smoothed) deals the
+    /// full clock batch; a slower gain deals fewer, and no gain deals none. When
+    /// `--evolve-every-updates` is also non-zero, it gates the pace: no rolls deal until the
+    /// median net gained that many updates since the last deal.
     #[arg(
         long,
-        value_name = "CLOCKS",
-        default_value_t = 8,
+        value_name = "FITNESS",
+        default_value_t = 0.0,
         help_heading = "Culling & pace"
     )]
-    pub evolve_max_wait: usize,
+    pub evolve_every_fitness: f32,
 
     // ── Ranking ──────────────────────────────────────────────────────────────
     /// Window stats scoped to the CURRENT weights: n counts only readings since the last real update.
@@ -267,7 +307,7 @@ pub struct EngineArgs {
     pub mean_type: MeanType,
 
     // ── Crossover ────────────────────────────────────────────────────────────
-    /// Crossover turnover: the share of the live field replaced per clock (`0` switches the channel off).
+    /// Crossover turnover: the share of the live field replaced per deal (`0` switches the channel off). A deal is paced by `--evolve-every-updates` / `--evolve-every-fitness`.
     #[arg(
         long,
         value_name = "RATE",
@@ -276,14 +316,15 @@ pub struct EngineArgs {
     )]
     pub crossover_turnover: f32,
 
-    /// Parent selection for the crossover draw: `roulette` (fitness-proportionate,
-    /// so the fitter a net the likelier it is drawn, with nothing fixed), `tournament`, or
-    /// `elite` (deterministic best fitness, ties to the most-updated net).
+    /// Parent selection for the crossover draw: `roulette-updates` (DEFAULT: fitness × updates —
+    /// fitter and more-trained nets are drawn more often, but nothing is locked out), `roulette`
+    /// (fitness only), `tournament`, or `elite` (deterministic best fitness, ties to the
+    /// most-updated net).
     #[arg(
         long,
         value_name = "METHOD",
-        value_parser = ["roulette", "tournament", "elite"],
-        default_value = "roulette",
+        value_parser = ["roulette-updates", "roulette", "tournament", "elite"],
+        default_value = "roulette-updates",
         help_heading = "Crossover"
     )]
     pub crossover_selection: String,
@@ -319,7 +360,9 @@ pub struct EngineArgs {
     pub crossover_ops_pool: Vec<String>,
 
     /// Crossover victim: `least-fit-most-updates` (default — the weakest net that has ALREADY
-    /// spent its updates), `least-fit`, `most-tickets` (the coin's favourite) or `random`.
+    /// spent its updates), `least-fit`, `most-fit`, `most-fit-least-updates`,
+    /// `most-tickets-prob` (the coin's highest ticket chance), `fitness` (fitter nets culled more
+    /// often), `inverse-fitness` (weaker nets culled more often) or `random`.
     #[arg(
         long,
         value_name = "POLICY",
@@ -329,8 +372,7 @@ pub struct EngineArgs {
     pub crossover_cull_policy: CrossCullPolicy,
 
     /// Crossover probation: cull immunity for a crossover child's first N updates (`U`, not
-    /// clocks). A `least-fit` mutation cull reads the strict minimum, so keep this above `0`
-    /// unless you want a newborn crossover child to be a legal immigrant victim.
+    /// clocks).
     #[arg(
         long,
         value_name = "N",
@@ -349,9 +391,9 @@ pub struct EngineArgs {
     )]
     pub mutation_turnover: f32,
 
-    /// Mutation/immigrant victim: the same four arms as the crossover channel, but the default is
-    /// `least-fit` — an immigrant replaces a random draw rather than a descendant, so the strict
-    /// minimum goes and a leader is never the victim.
+    /// Mutation/immigrant victim: the same arms as the crossover channel. The default matches
+    /// the crossover default: `least-fit-most-updates`, the weakest net that has already spent
+    /// its updates, so a proven-bad architecture gives up its slot before an unproven weak net.
     #[arg(
         long,
         value_name = "POLICY",
@@ -474,8 +516,8 @@ pub struct EngineArgs {
     pub standardize_pool: Vec<String>,
 
     // ── Elites & artifacts ───────────────────────────────────────────────────
-    /// Elite count saved at stop (a rank, not a seat — a champion shields nothing from a cull).
-    /// Unset ⇒ one per 10 live nets (`--pop / 10`, at least 1), resolved at runtime.
+    /// Elite count saved at stop (a saved rank, not a cull shield — use `--shield-rank-one`
+    /// to protect rank 1). Unset ⇒ one per 10 live nets (`--pop / 10`, at least 1), resolved at runtime.
     // `default_value_t = POP / 10` froze the ratio at the compile-time `POP`, so `--pop 50` still
     // saved 2 elites. The default now comes from the `--pop` actually parsed.
     #[arg(long, value_name = "N", help_heading = "Elites & artifacts")]
@@ -498,7 +540,7 @@ pub struct EngineArgs {
     #[arg(long, value_name = "DIR", help_heading = "Elites & artifacts")]
     pub champion_previous_dir: Option<PathBuf>,
 
-    /// At stop, save each champion's topology markdown (`champion-<hash>-<fitness>.md`).
+    /// At stop, save each champion's topology markdown (`champion-<rank>-<hash>-<fitness>.md`).
     #[arg(
         long,
         value_name = "BOOL",
@@ -509,7 +551,7 @@ pub struct EngineArgs {
     )]
     pub champion_save_topology: bool,
 
-    /// At stop, write `worst-<hash>-<fitness>.md` for the `spent`-ranked nets, plus a `worst.md` index.
+    /// At stop, write `worst-<rank>-<hash>-<fitness>.md` for the `spent`-ranked nets, plus a `worst.md` index.
     #[arg(
         long,
         value_name = "BOOL",
@@ -609,6 +651,7 @@ fn selection(method: &str, tournament_size: usize) -> SelectionMethod {
     match method {
         "tournament" => SelectionMethod::Tournament { tournament_size },
         "elite" => SelectionMethod::Elite,
+        "roulette-updates" => SelectionMethod::RouletteUpdates,
         _ => SelectionMethod::Roulette,
     }
 }
@@ -672,9 +715,11 @@ pub fn engine_config(
         .set_run_save_weights_at_stop(engine.save_weights_at_stop)
         .set_run_csv_export(engine.csv_export)
         .set_run_trace_file(engine.trace_file)
+        .set_batch_resample(engine.batch_resample)
         // POP
         .set_pop_size(engine.pop)
         .set_pop_init_probation_steps(engine.init_probation)
+        .set_pop_shield_rank_one(engine.shield_rank_one)
         .set_pop_recovery_retries(engine.recovery_retries)
         .set_pop_recovery_tol(engine.recovery_tol)
         .set_pop_recovery_same_seed(engine.recovery_same_seed)
@@ -686,6 +731,7 @@ pub fn engine_config(
         .set_ticket_learn_only(engine.learn_only)
         .set_ticket_p_min(engine.ticket_p_min)
         .set_ticket_p_max(engine.ticket_p_max)
+        .set_train_ticket_max(engine.ticket_max)
         .set_train_ticket(engine.train_ticket)
         // STOP — the budget; the solved bar is the example's own `set_stop_custom`.
         .set_stop_max_steps(engine.max_steps)
@@ -704,9 +750,11 @@ pub fn engine_config(
         .set_mutation_cull_policy(engine.mutation_cull_policy)
         .set_mutation_novelty_min(engine.mutation_novelty_min)
         .set_mutation_probation_steps(engine.mutation_probation)
-        // PACE — the shares are read per UPDATES the field gained, not per clock.
+        // PACE — by default the shares are read per UPDATES the field gained, not per clock;
+        // a non-zero `--evolve-every-fitness` scales rolls by fitness gain per clock, and a
+        // non-zero `--evolve-every-updates` then acts as the training gate before each deal.
         .set_evolution_every_updates(engine.evolve_every_updates)
-        .set_evolution_max_wait(engine.evolve_max_wait)
+        .set_evolution_every_fitness(engine.evolve_every_fitness)
         // TOPOLOGY — the search space; the node-count bounds are the example's own (they sit
         // beside their upper bound in its `Cli`), the widths and pools are shared.
         .set_topology_hidden_dim_range(engine.hidden_dim_min, engine.hidden_dim_max)

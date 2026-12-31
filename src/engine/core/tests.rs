@@ -256,7 +256,7 @@ fn every_cull_is_attributed_to_one_slot() {
     .unwrap();
     let hashes = eng.state.live_hashes();
     // One cull per reason the two channels actually pass: the `LeastFit`, `Random` and
-    // `MostTickets` crossover arms, then the mutation immigrant slot.
+    // `MostTicketsProb` crossover arms, then the mutation immigrant slot.
     eng.cull_net(&hashes[0], 3, "crossover-lowest-fitness")
         .unwrap();
     eng.cull_net(&hashes[1], 3, "crossover-random").unwrap();
@@ -2477,13 +2477,14 @@ fn resume_warns_on_a_crossover_selection_mismatch_and_reads_legacy_as_roulette()
         .iter()
         .find(|d| d.label == "crossover_selection")
         .expect("the drift is named");
-    assert_eq!(row.recorded, "roulette", "names the recorded draw");
+    assert_eq!(row.recorded, "roulette-updates", "names the recorded draw");
     assert_eq!(
         row.current, "tournament(size=3)",
         "names the requested draw"
     );
     assert!(
-        row.undo.contains("set_crossover_selection(roulette)"),
+        row.undo
+            .contains("set_crossover_selection(roulette-updates)"),
         "{drift:?}"
     );
     drop(resumed);
@@ -3062,6 +3063,115 @@ fn the_updates_leg_pays_the_side_it_names() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The ticket CAP (`set_train_ticket_max`) trims the clock's winners to a share of the graded
+/// field, with the band untouched: at `0.25` of 8 nets at most 2 train per clock, exempt nets
+/// are not counted, and `1.0` reproduces the coin.
+#[test]
+fn ticket_max_caps_the_clock_winners() {
+    let dir = std::env::temp_dir().join("gras-ticket-cap");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut eng = engine(&dir, 21).unwrap();
+    eng.config.population.mutation_probation_steps = 0;
+    eng.config.population.crossover_probation_steps = 0;
+    eng.seed_population_internal((7..15).map(tiny_topology).collect(), Some(0.5))
+        .unwrap();
+    let hashes = eng.state.live_hashes();
+    assert_eq!(hashes.len(), 8);
+    for (i, h) in hashes.iter().enumerate() {
+        let mut buf = RollingBuffer::new(eng.config.ranking.smoothing_window);
+        buf.push(100.0 + 100.0 * i as f32);
+        *eng.rolling_fitness.get_mut(h).unwrap() = buf;
+        eng.state.net_mut(h).unwrap().step = 5;
+    }
+    eng.config.lottery.train_merit_p_min = 0.5;
+    eng.config.lottery.train_merit_p_max = 1.0;
+    let frame = eng.lottery_frame().expect("armed");
+    // Unbounded (`1.0`): the winners are exactly the coin's winners (or the force-one net).
+    eng.config.lottery.train_ticket_max = 1.0;
+    for clock in 1..=10usize {
+        let drawn: std::collections::HashSet<String> = hashes
+            .iter()
+            .filter(|h| {
+                let p = eng.train_lottery_p_eff(h, Some(frame));
+                eng.train_lottery_draws_at(h, clock, p)
+            })
+            .cloned()
+            .collect();
+        let winners = eng.ticket_winners(&hashes, frame, clock);
+        if drawn.is_empty() {
+            assert_eq!(winners.len(), 1, "clock {clock}: force-one keeps the clock");
+        } else {
+            assert_eq!(winners, drawn, "clock {clock}: `1.0` reproduces the coin");
+        }
+    }
+    // Capped at 25% of 8 graded nets: 2 tickets per clock at most, never a pinned clock.
+    eng.config.lottery.train_ticket_max = 0.25;
+    for clock in 1..=40usize {
+        let winners = eng.ticket_winners(&hashes, frame, clock);
+        assert!(
+            winners.len() <= 2,
+            "clock {clock}: {} winners exceeds the 25% cap",
+            winners.len()
+        );
+        assert!(!winners.is_empty(), "clock {clock}: the clock was pinned");
+        // Same (clock, field) decides the same winners — a resume replays the trim.
+        assert_eq!(
+            winners,
+            eng.ticket_winners(&hashes, frame, clock),
+            "clock {clock}: the trim must be deterministic"
+        );
+    }
+    // Uniform trim: with a flat `p` the survivors change clock to clock (ties by hash alone
+    // would pin the same nets every clock).
+    eng.config.lottery.train_merit_p_min = 0.4;
+    eng.config.lottery.train_merit_p_max = 0.4;
+    let flat = eng.lottery_frame().expect("armed");
+    let mut flat_seen: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
+    for clock in 1..=40usize {
+        let winners = eng.ticket_winners(&hashes, flat, clock);
+        assert!(winners.len() <= 2, "clock {clock}");
+        let mut sorted: Vec<String> = winners.into_iter().collect();
+        sorted.sort();
+        flat_seen.insert(sorted);
+    }
+    assert!(
+        flat_seen.len() > 1,
+        "a flat `p` must still rotate the trim across clocks: {flat_seen:?}"
+    );
+    // A zero band draws nothing, so the force-one rule keeps the clock moving.
+    eng.config.lottery.train_merit_p_min = 0.0;
+    eng.config.lottery.train_merit_p_max = 0.0;
+    let frame = eng.lottery_frame().expect("armed");
+    let winners = eng.ticket_winners(&hashes, frame, 3);
+    assert_eq!(winners.len(), 1, "one forced winner, never zero");
+    // A born net is exempt and does not count against the cap.
+    let born = hashes[0].clone();
+    eng.state.net_mut(&born).unwrap().step = 0;
+    let winners = eng.ticket_winners(&hashes, frame, 4);
+    assert!(winners.contains(&born), "the born ticket is not capped");
+    assert_eq!(winners.len(), 1);
+    // The setter clamps, and the default is off (`1.0`).
+    let cfg = crate::engine::config::RaceConfig::builder()
+        .set_train_ticket_max(0.25)
+        .build();
+    assert_eq!(cfg.lottery.train_ticket_max, 0.25);
+    assert_eq!(
+        crate::engine::config::RaceConfig::builder()
+            .set_train_ticket_max(2.0)
+            .build()
+            .lottery
+            .train_ticket_max,
+        1.0
+    );
+    assert_eq!(
+        crate::engine::config::RaceConfig::defaults()
+            .lottery
+            .train_ticket_max,
+        1.0
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The `unfed` cull is DETERMINISTIC and reads the coin's OWN number: the net with the highest ticket chance `p` leaves, so under the shipped setters (worst-first × `Um`)…
 #[test]
 fn unfed_cull_evicts_the_most_tickets() {
@@ -3070,6 +3180,8 @@ fn unfed_cull_evicts_the_most_tickets() {
     let mut eng = engine(&dir, 21).unwrap();
     eng.config.population.mutation_probation_steps = 0;
     eng.config.population.crossover_probation_steps = 0;
+    // This test pins the rank-1 refusal, so turn its shield on explicitly.
+    eng.config.population.shield_rank_one = true;
     eng.seed_population_internal(
         vec![tiny_topology(7), tiny_topology(8), tiny_topology(9)],
         Some(0.5),
@@ -3092,7 +3204,7 @@ fn unfed_cull_evicts_the_most_tickets() {
     // default (`least_fit_fewest_updates`) — so the victim below is the highest-ticket net.
     eng.config.lottery.train_ticket = crate::engine::config::TrainTicket::LeastFitFewestUpdates;
     eng.config.evolution.crossover_cull_policy =
-        crate::engine::breed::cull::CrossCullPolicy::MostTickets;
+        crate::engine::breed::cull::CrossCullPolicy::MostTicketsProb;
 
     // Worst-first (pinned above), so the worst net has the highest `p` and is the one evicted.
     assert_eq!(
@@ -3102,7 +3214,7 @@ fn unfed_cull_evicts_the_most_tickets() {
     // The mutation channel's `Unfed` arm runs the SAME selector: a net the lottery
     // starves loses its place to an immigrant too, not only to a crossover child.
     eng.config.evolution.mutation_cull_policy =
-        crate::engine::breed::cull::MutationCullPolicy::MostTickets;
+        crate::engine::breed::cull::MutationCullPolicy::MostTicketsProb;
     assert_eq!(
         eng.select_mutation_victim(5, 0).unwrap().as_deref(),
         Some(hashes[2].as_str())
@@ -3152,6 +3264,8 @@ fn spent_cull_evicts_the_bad_net_that_already_spent_its_updates() {
     let mut eng = engine(&dir, 22).unwrap();
     eng.config.population.mutation_probation_steps = 0;
     eng.config.population.crossover_probation_steps = 0;
+    // This test pins the rank-1 refusal, so turn its shield on explicitly.
+    eng.config.population.shield_rank_one = true;
     eng.seed_population_internal(
         vec![tiny_topology(7), tiny_topology(8), tiny_topology(9)],
         Some(0.5),
@@ -3175,7 +3289,7 @@ fn spent_cull_evicts_the_bad_net_that_already_spent_its_updates() {
     eng.config.lottery.train_ticket = crate::engine::config::TrainTicket::LeastFitFewestUpdates;
     eng.config.lottery.train_merit_p_min = 0.0;
     eng.config.evolution.crossover_cull_policy =
-        crate::engine::breed::cull::CrossCullPolicy::MostTickets;
+        crate::engine::breed::cull::CrossCullPolicy::MostTicketsProb;
     assert_eq!(
         eng.select_most_tickets_victim().unwrap().as_deref(),
         Some(hashes[2].as_str()),
@@ -3247,8 +3361,9 @@ fn spent_cull_evicts_the_bad_net_that_already_spent_its_updates() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// RANK 1 IS UNCULLABLE: whatever net stands first is what no policy may spend, on either channel,
-/// for the whole run — the place, not the identity. A field of one is therefore never rebuilt.
+/// RANK 1 IS UNCULLABLE WITH THE SHIELD ON: `set_pop_shield_rank_one(true)` makes whatever net
+/// stands first untouchable on both channels for the whole run — the place, not the identity. A
+/// field of one is therefore never rebuilt. The default is OFF, pinned by the next test.
 #[test]
 fn the_rank_one_net_is_never_culled() {
     let dir = std::env::temp_dir().join("gras-rank-one-immunity");
@@ -3256,6 +3371,7 @@ fn the_rank_one_net_is_never_culled() {
     let mut eng = engine(&dir, 24).unwrap();
     eng.config.population.mutation_probation_steps = 0;
     eng.config.population.crossover_probation_steps = 0;
+    eng.config.population.shield_rank_one = true;
     eng.seed_population_internal(vec![tiny_topology(7), tiny_topology(8)], Some(0.5))
         .unwrap();
     let hashes = eng.state.live_hashes();
@@ -3295,6 +3411,7 @@ fn the_rank_one_net_is_never_culled() {
     let mut solo = engine(&solo_dir, 25).unwrap();
     solo.config.population.mutation_probation_steps = 0;
     solo.config.population.crossover_probation_steps = 0;
+    solo.config.population.shield_rank_one = true;
     solo.seed_population_internal(vec![tiny_topology(9)], Some(0.5))
         .unwrap();
     let only = solo.state.live_hashes();
@@ -3307,6 +3424,348 @@ fn the_rank_one_net_is_never_culled() {
     assert_eq!(solo.select_mutation_victim(5, 0).unwrap(), None);
     assert_eq!(solo.select_random_victim(0).unwrap(), None);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The rank-one shield is OFF by default: with no probation shields, rank 1 is a cullable seat.
+/// `set_pop_shield_rank_one(true)` turns the immunity on, and the builder carries it.
+#[test]
+fn the_rank_one_shield_is_off_by_default() {
+    let dir = std::env::temp_dir().join(format!(
+        "gras-rank-one-off-{}-{}",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut eng = engine(&dir, 26).unwrap();
+    assert!(!eng.config.population.shield_rank_one);
+    assert!(
+        !crate::engine::config::RaceConfig::defaults()
+            .population
+            .shield_rank_one
+    );
+    assert!(
+        crate::engine::config::RaceConfig::builder()
+            .set_pop_shield_rank_one(true)
+            .build()
+            .population
+            .shield_rank_one
+    );
+    eng.config.population.mutation_probation_steps = 0;
+    eng.config.population.crossover_probation_steps = 0;
+    eng.seed_population_internal(vec![tiny_topology(7), tiny_topology(8)], Some(0.5))
+        .unwrap();
+    let hashes = eng.state.live_hashes();
+    // 100 = best (rank 1), 200 = worst.
+    for (h, mean) in [(&hashes[0], 100.0_f32), (&hashes[1], 200.0)] {
+        let mut buf = RollingBuffer::new(eng.config.ranking.smoothing_window);
+        buf.push(mean);
+        *eng.rolling_fitness.get_mut(h).unwrap() = buf;
+    }
+    let best = eng.top_ranked_net().unwrap();
+    assert_eq!(best, hashes[0]);
+    assert_eq!(
+        eng.select_most_fit_victim().unwrap().as_deref(),
+        Some(best.as_str()),
+        "with the shield off, the most-fit arm takes the rank-1 net"
+    );
+    eng.config.lottery.train_ticket = crate::engine::config::TrainTicket::MostFit;
+    eng.config.lottery.train_merit_p_min = 0.0;
+    assert_eq!(
+        eng.select_most_tickets_victim().unwrap().as_deref(),
+        Some(best.as_str()),
+        "best-first pays the best net the highest chance and cull takes it"
+    );
+    // A field of one is cullable now, so a roll has a slot.
+    let solo_dir = dir.join("solo");
+    let mut solo = engine(&solo_dir, 27).unwrap();
+    solo.config.population.mutation_probation_steps = 0;
+    solo.config.population.crossover_probation_steps = 0;
+    solo.seed_population_internal(vec![tiny_topology(9)], Some(0.5))
+        .unwrap();
+    let only = solo.state.live_hashes();
+    let mut buf = RollingBuffer::new(solo.config.ranking.smoothing_window);
+    buf.push(100.0);
+    *solo.rolling_fitness.get_mut(&only[0]).unwrap() = buf;
+    assert!(
+        solo.has_cull_eligible(),
+        "rank 1 is a cullable seat by default"
+    );
+    assert_eq!(
+        solo.select_least_fit_victim().unwrap().as_deref(),
+        Some(only[0].as_str())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The `most-fit` and `most-fit-least-updates` arms mirror `least-fit` and the spent arm: the
+/// fittest cullable net leaves, or the fittest net that has spent the fewest updates.
+#[test]
+fn most_fit_culls_mirror_the_least_fit_arms() {
+    let dir = std::env::temp_dir().join(format!(
+        "gras-most-fit-cull-{}-{}",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut eng = engine(&dir, 28).unwrap();
+    eng.config.population.mutation_probation_steps = 0;
+    eng.config.population.crossover_probation_steps = 0;
+    eng.config.population.shield_rank_one = true;
+    eng.seed_population_internal(
+        vec![tiny_topology(7), tiny_topology(8), tiny_topology(9)],
+        Some(0.5),
+    )
+    .unwrap();
+    let hashes = eng.state.live_hashes();
+    // Minimize fixture: 100 = best (rank 1), 200 = mid, 300 = worst.
+    for (i, mean) in [100.0_f32, 200.0, 300.0].into_iter().enumerate() {
+        let h = &hashes[i];
+        let mut buf = RollingBuffer::new(eng.config.ranking.smoothing_window);
+        buf.push(mean);
+        *eng.rolling_fitness.get_mut(h).unwrap() = buf;
+    }
+    // Rank 1 is shielded, so `most-fit` takes the mid net; `most-fit-least-updates` takes the
+    // worst-fitness net that is FRESH (1 update) over the spent mid net (9 updates).
+    for (h, updates) in [(&hashes[0], 1usize), (&hashes[1], 9), (&hashes[2], 1)] {
+        eng.state.net_mut(h).unwrap().step = updates;
+        eng.state.net_mut(h).unwrap().entered_at_step = 0;
+    }
+    eng.config.lottery.train_merit_p_min = 0.0;
+    eng.config.lottery.train_ticket = crate::engine::config::TrainTicket::LeastFitFewestUpdates;
+    assert_eq!(
+        eng.select_most_fit_victim().unwrap().as_deref(),
+        Some(hashes[1].as_str()),
+        "most-fit takes the best cullable net (rank 2)"
+    );
+    assert_eq!(
+        eng.select_most_fit_least_updates_victim()
+            .unwrap()
+            .as_deref(),
+        Some(hashes[2].as_str()),
+        "most-fit-least-updates takes the fresh worst net over the spent mid net"
+    );
+    // Both channels dispatch to the same selectors.
+    eng.config.evolution.crossover_cull_policy =
+        crate::engine::breed::cull::CrossCullPolicy::MostFit;
+    assert_eq!(
+        eng.select_crossover_victim(5).unwrap().as_deref(),
+        Some(hashes[1].as_str())
+    );
+    eng.config.evolution.mutation_cull_policy =
+        crate::engine::breed::cull::MutationCullPolicy::MostFitLeastUpdates;
+    assert_eq!(
+        eng.select_mutation_victim(5, 0).unwrap().as_deref(),
+        Some(hashes[2].as_str())
+    );
+    // The `most-tickets-prob` roll note says what the selector does: highest ticket chance.
+    assert_eq!(
+        crate::engine::breed::cull::CrossCullPolicy::MostTicketsProb.victim_note(3),
+        "highest ticket chance of 3"
+    );
+    assert_eq!(
+        crate::engine::breed::cull::MutationCullPolicy::MostTicketsProb.victim_note(3),
+        "highest ticket chance of 3"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The probabilistic fitness arms on both channels: `fitness` culls the fitter end more often,
+/// `inverse-fitness` the weaker end, every cullable net keeps a chance and each clock's draw is
+/// deterministic. Crossover and mutation draw from different salts.
+#[test]
+fn fitness_roulette_culls_are_weighted_both_ways_on_both_channels() {
+    use crate::engine::breed::cull::{CrossCullPolicy, MutationCullPolicy};
+    let dir = std::env::temp_dir().join(format!(
+        "gras-fitness-roulette-{}-{}",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut eng = engine(&dir, 29).unwrap();
+    eng.config.population.mutation_probation_steps = 0;
+    eng.config.population.crossover_probation_steps = 0;
+    eng.config.population.shield_rank_one = false;
+    eng.seed_population_internal(
+        vec![tiny_topology(7), tiny_topology(8), tiny_topology(9)],
+        Some(0.5),
+    )
+    .unwrap();
+    let hashes = eng.state.live_hashes();
+    // Minimize fixture: 100 = best, 200 = mid, 300 = worst.
+    for (i, mean) in [100.0_f32, 200.0, 300.0].into_iter().enumerate() {
+        let mut buf = RollingBuffer::new(eng.config.ranking.smoothing_window);
+        buf.push(mean);
+        *eng.rolling_fitness.get_mut(&hashes[i]).unwrap() = buf;
+    }
+    let index_of = |victim: Option<String>| -> usize {
+        let v = victim.expect("a victim is drawn");
+        hashes.iter().position(|h| *h == v).unwrap()
+    };
+
+    let mut run = |policy: CrossCullPolicy, clocks: usize| -> [usize; 3] {
+        eng.config.evolution.crossover_cull_policy = policy;
+        let mut counts = [0usize; 3];
+        for clock in 0..clocks {
+            counts[index_of(eng.select_crossover_victim(clock).unwrap())] += 1;
+        }
+        counts
+    };
+    let fitness = run(CrossCullPolicy::Fitness, 1500);
+    let inverse = run(CrossCullPolicy::InverseFitness, 1500);
+    assert!(
+        fitness[0] > fitness[1] && fitness[1] > fitness[2] && fitness[2] > 0,
+        "fitness must cull the fitter end more often and still reach the worst: {fitness:?}"
+    );
+    assert!(
+        inverse[2] > inverse[1] && inverse[1] > inverse[0] && inverse[0] > 0,
+        "inverse-fitness must cull the weaker end more often and still reach the best: {inverse:?}"
+    );
+
+    // Mutation dispatches to the SAME selector with its own salt.
+    eng.config.evolution.mutation_cull_policy = MutationCullPolicy::InverseFitness;
+    let mut mut_counts = [0usize; 3];
+    let mut differs_from_cross = false;
+    for clock in 0..1500 {
+        let mut_victim = eng.select_mutation_victim(clock, 0).unwrap();
+        mut_counts[index_of(mut_victim.clone())] += 1;
+        if mut_victim != eng.select_crossover_victim(clock).unwrap() {
+            differs_from_cross = true;
+        }
+    }
+    assert!(
+        mut_counts[2] > mut_counts[1] && mut_counts[1] > mut_counts[0] && mut_counts[0] > 0,
+        "mutation inverse-fitness mirrors the crossover arm: {mut_counts:?}"
+    );
+    assert!(differs_from_cross, "the two channels use different salts");
+
+    // Deterministic in `(run_seed, clock, salt)`: the same clock draws the same victim.
+    eng.config.evolution.crossover_cull_policy = CrossCullPolicy::Fitness;
+    assert_eq!(
+        eng.select_crossover_victim(42).unwrap(),
+        eng.select_crossover_victim(42).unwrap()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The fitness-draw arms report each net's chance in the stop table's cull column (not `na`)
+/// and mark the seeded draw's victim: the cells are the selector's own weight shares.
+#[test]
+fn fitness_cull_probabilities_reach_the_stop_table_and_mark_the_draw_victim() {
+    use crate::engine::breed::cull::{CrossCullPolicy, MutationCullPolicy};
+    let dir = std::env::temp_dir().join(format!(
+        "gras-fitness-cull-report-{}-{}",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut eng = engine(&dir, 31).unwrap();
+    eng.config.population.mutation_probation_steps = 0;
+    eng.config.population.crossover_probation_steps = 0;
+    eng.config.population.shield_rank_one = false;
+    eng.seed_population_internal(
+        vec![tiny_topology(7), tiny_topology(8), tiny_topology(9)],
+        Some(0.5),
+    )
+    .unwrap();
+    let hashes = eng.state.live_hashes();
+    // Minimize fixture: 100 = best, 200 = mid, 300 = worst.
+    for (i, mean) in [100.0_f32, 200.0, 300.0].into_iter().enumerate() {
+        let mut buf = RollingBuffer::new(eng.config.ranking.smoothing_window);
+        buf.push(mean);
+        *eng.rolling_fitness.get_mut(&hashes[i]).unwrap() = buf;
+    }
+    let fit: Vec<f32> = hashes
+        .iter()
+        .map(|h| {
+            eng.fitness_roulette_probability(true, h)
+                .expect("cullable net with a reading has a chance")
+        })
+        .collect();
+    let inv: Vec<f32> = hashes
+        .iter()
+        .map(|h| {
+            eng.fitness_roulette_probability(false, h)
+                .expect("cullable net with a reading has a chance")
+        })
+        .collect();
+    assert!(
+        fit[0] > fit[1] && fit[1] > fit[2] && fit[2] > 0.0,
+        "{fit:?}"
+    );
+    assert!(
+        inv[2] > inv[1] && inv[1] > inv[0] && inv[0] > 0.0,
+        "{inv:?}"
+    );
+    assert!((fit.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+    assert!((inv.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+
+    // Shielded and unread nets are not candidates: no probability.
+    eng.config.population.shield_rank_one = true;
+    assert_eq!(eng.fitness_roulette_probability(true, &hashes[0]), None);
+    eng.config.population.shield_rank_one = false;
+
+    // A flat field draws uniformly: every candidate has `1/n`.
+    for h in &hashes {
+        *eng.rolling_fitness.get_mut(h).unwrap() = {
+            let mut buf = RollingBuffer::new(eng.config.ranking.smoothing_window);
+            buf.push(100.0);
+            buf
+        };
+    }
+    for h in &hashes {
+        let p_fit = eng.fitness_roulette_probability(true, h).unwrap();
+        let p_inv = eng.fitness_roulette_probability(false, h).unwrap();
+        assert!((p_fit - 1.0 / 3.0).abs() < 1e-4);
+        assert!((p_inv - 1.0 / 3.0).abs() < 1e-4);
+    }
+    // Restore the spread fixture for the table and the arrow.
+    for (i, mean) in [100.0_f32, 200.0, 300.0].into_iter().enumerate() {
+        let mut buf = RollingBuffer::new(eng.config.ranking.smoothing_window);
+        buf.push(mean);
+        *eng.rolling_fitness.get_mut(&hashes[i]).unwrap() = buf;
+    }
+
+    // The stop-table cull columns print the probabilities, not `na`.
+    eng.config.evolution.crossover_cull_policy = CrossCullPolicy::Fitness;
+    eng.config.evolution.mutation_cull_policy = MutationCullPolicy::InverseFitness;
+    eng.log_final_field(0, false, true);
+    let csv = std::fs::read_to_string(dir.join("final-field.csv")).unwrap();
+    let lines: Vec<&str> = csv.lines().collect();
+    let header: Vec<&str> = lines[0].split(',').collect();
+    let cross_col = header
+        .iter()
+        .position(|h| h.contains("cull cross prob"))
+        .expect("the fitness arm prints a probability cull column");
+    let mut_col = header
+        .iter()
+        .position(|h| h.contains("cull mut prob"))
+        .expect("the inverse-fitness arm prints a probability cull column");
+    let mut cross_total = 0.0_f32;
+    let mut mut_total = 0.0_f32;
+    for line in &lines[1..] {
+        let cells: Vec<&str> = line.split(',').collect();
+        let c = cells[cross_col].parse::<f32>().expect("cross probability");
+        let m = cells[mut_col].parse::<f32>().expect("mutation probability");
+        assert!(c > 0.0 && m > 0.0);
+        cross_total += c;
+        mut_total += m;
+    }
+    assert!((cross_total - 1.0).abs() < 0.01, "{cross_total}");
+    assert!((mut_total - 1.0).abs() < 0.01, "{mut_total}");
+
+    // The `←` marks are the seeded draw's own victims for the next clock.
+    let clock = 12;
+    let expected_cross = eng.select_fitness_roulette_victim_on(clock + 1, 0, true, &[]);
+    let (cross_mark, _) = eng.next_cull_victims(clock, None);
+    assert_eq!(cross_mark, expected_cross);
+    assert!(cross_mark.is_some());
+    // With the crossover channel off, the mutation mark is its own seeded draw (salt 1).
+    eng.config.evolution.crossover_share = 0.0;
+    let expected_mut = eng.select_fitness_roulette_victim_on(clock + 1, 1, false, &[]);
+    let (_, mut_mark) = eng.next_cull_victims(clock, None);
+    assert_eq!(mut_mark, expected_mut);
+    assert!(mut_mark.is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3378,7 +3837,7 @@ fn train_lottery_arms_after_the_born_shield_and_grades_level_per_ticket() {
     // The routing contract: a denied ticket IDLES the net — no trainer call, so no metric row, no update and no reading.
     eng.config.lottery.train_merit_p_min = 0.0;
     eng.config.lottery.train_merit_p_max = 0.0;
-    eng.step_one_net_in_frame(&hashes[2], 5, Some(frame), false)
+    eng.step_one_net_in_frame(&hashes[2], 5, Some(frame), None)
         .expect("idle step");
     let worst = eng.state.net(&hashes[2]).unwrap();
     assert_eq!(worst.step, 5, "idle does not advance `U`");
@@ -3430,7 +3889,7 @@ fn a_newborn_always_trains_on_its_first_live_clock() {
         0.0,
         "the shield's fraction 1.0 folds to hi through the band"
     );
-    eng.step_one_net_in_frame(&h, 5, Some(frame), false)
+    eng.step_one_net_in_frame(&h, 5, Some(frame), None)
         .expect("train step");
     assert_eq!(
         eng.state.net(&h).unwrap().step,
@@ -3833,8 +4292,8 @@ fn history_csv_writes_only_scored_clocks() {
 }
 
 /// A LEARNING PACE deals the shares per UPDATES the field gained, not per clock: nothing is dealt
-/// while the field learns nothing, a fraction carries instead of being rounded away, and the
-/// `max_wait` escape degrades to the clock-paced count so evolution cannot freeze.
+/// while the field learns nothing, a fraction carries instead of being rounded away, and there is
+/// no clock-based escape: the formula holds forever.
 #[test]
 fn a_learning_pace_deals_rolls_per_update_not_per_clock() {
     let dir = std::env::temp_dir().join("gras-learning-pace");
@@ -3853,7 +4312,6 @@ fn a_learning_pace_deals_rolls_per_update_not_per_clock() {
     eng.config.evolution.crossover_share = 0.5;
     eng.config.evolution.mutation_share = 0.5;
     eng.config.evolution.evolve_every_updates = 2;
-    eng.config.evolution.evolve_max_wait = 0;
 
     // U = 0 everywhere: the field has learned nothing, so nothing is dealt — the clock alone
     // never buys a roll.
@@ -3884,16 +4342,202 @@ fn a_learning_pace_deals_rolls_per_update_not_per_clock() {
     }
     assert_eq!(eng.deal_rolls(4), (1, 1));
 
-    // The escape: `d` is unreachable (nobody trains), but `max_wait` clocks pass, so the
-    // clock-paced count is dealt anyway rather than letting the run evolve never.
+    // No clock-based fallback: `d` is unreachable (nobody trains), so no amount of clocks
+    // deals a roll; the pace formula alone decides.
     eng.config.evolution.evolve_every_updates = 1000;
-    eng.config.evolution.evolve_max_wait = 2;
-    let last = eng.pace_last_deal_clock;
-    let mut dealt = (0, 0);
-    for clock in last + 1..=last + 2 {
-        dealt = eng.deal_rolls(clock);
+    for clock in 5..=1005 {
+        assert_eq!(
+            eng.deal_rolls(clock),
+            (0, 0),
+            "clock {clock} must not buy a roll"
+        );
     }
-    assert_eq!(dealt, (1, 1), "the escape deals the clock-paced count");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A FITNESS PACE scales the roll count with the field's learning SPEED in fitness per clock:
+/// a steady gain of `d` per clock deals the full clock batch, a slower gain deals fewer, a flat
+/// field deals none, and a single jump is spread over the smoothing window. The updates pace is
+/// superseded, and no clock-based escape overrides the formula.
+#[test]
+fn a_fitness_pace_scales_rolls_with_fitness_gain_per_clock() {
+    let dir = std::env::temp_dir().join(format!(
+        "gras-fitness-pace-{}-{}",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut eng = engine(&dir, 92).unwrap();
+    eng.seed_population_internal(
+        vec![
+            tiny_topology(7),
+            tiny_topology(8),
+            tiny_topology(9),
+            tiny_topology(10),
+        ],
+        Some(0.5),
+    )
+    .unwrap();
+    let hashes = eng.state.live_hashes();
+    fn set_rolling(eng: &mut CoreEngine, hash: &str, mean: f32) {
+        let mut buf = RollingBuffer::new(eng.config.ranking.smoothing_window);
+        buf.push(mean);
+        *eng.rolling_fitness.get_mut(hash).unwrap() = buf;
+    }
+    eng.config.evolution.crossover_share = 0.5;
+    eng.config.evolution.mutation_share = 0.5;
+    // No updates gate: pure fitness speed, so updates alone can never pace it.
+    eng.config.evolution.evolve_every_updates = 0;
+    eng.config.evolution.evolve_every_fitness = 10.0;
+    assert_eq!(
+        eng.pace_unit_cell(),
+        "% of pop per clock at 10.00 fitness/clock"
+    );
+
+    // Other nets hold the weak end; the first best reading is the baseline, not a gain.
+    for (i, mean) in [2000.0_f32, 2500.0, 3000.0].into_iter().enumerate() {
+        set_rolling(&mut eng, &hashes[i + 1], mean);
+    }
+    set_rolling(&mut eng, &hashes[0], 100.0);
+    assert_eq!(eng.deal_rolls(0), (0, 0));
+    assert_eq!(eng.deal_rolls(1), (0, 0));
+    // Updates accumulate but fitness does not improve: the update pace is not the pacer.
+    for h in &hashes {
+        eng.state.net_mut(h).unwrap().step += 2;
+    }
+    assert_eq!(eng.deal_rolls(2), (0, 0));
+
+    // Minimize: 100 -> 90 is a gain of 10 fitness on this clock. The speed governor spreads
+    // that one jump over `FITNESS_SPEED_WINDOW` clocks: small rolls ramp up, then a roll lands.
+    set_rolling(&mut eng, &hashes[0], 90.0);
+    assert_eq!(eng.deal_rolls(3), (0, 0));
+    assert_eq!(eng.deal_rolls(4), (0, 0));
+    assert_eq!(eng.deal_rolls(5), (0, 0));
+    assert_eq!(eng.deal_rolls(6), (1, 1));
+    // Flat reading decays the speed back down to none.
+    let mut last = (0, 0);
+    for clock in 7..=120 {
+        last = eng.deal_rolls(clock);
+    }
+    assert_eq!(last, (0, 0), "a flat field stops dealing");
+
+    // Steady learning: over 40 clocks, compare a full target speed (`d` = 10 per clock) with a
+    // tenth of it (`1` per clock). The fast field deals about the full batch each clock (2), the
+    // slow field only about a tenth of that; a channel never deals more than one population.
+    let run_gain = |eng: &mut CoreEngine, per_clock: f32, clocks: usize| -> usize {
+        eng.pace_best_quality = None;
+        eng.pace_speed = 0.0;
+        eng.pace_carry_cross = 0.0;
+        eng.pace_carry_mut = 0.0;
+        eng.clock_rolls = None;
+        set_rolling(eng, &hashes[0], 1000.0);
+        assert_eq!(eng.deal_rolls(0), (0, 0));
+        let mut total = 0;
+        for clock in 1..=clocks {
+            set_rolling(eng, &hashes[0], 1000.0 - per_clock * clock as f32);
+            let (cross, mutate) = eng.deal_rolls(clock);
+            assert_eq!(cross, mutate, "both channels scale from the same speed");
+            assert!(cross <= 4, "capped at one population per channel per clock");
+            total += cross;
+        }
+        total
+    };
+    let fast = run_gain(&mut eng, 10.0, 40);
+    let slow = run_gain(&mut eng, 1.0, 40);
+    assert!(
+        (68..=75).contains(&fast),
+        "fast gain should reach ~72 rolls: {fast}"
+    );
+    assert!(
+        (5..=9).contains(&slow),
+        "slow gain should reach ~7 rolls: {slow}"
+    );
+    assert!(fast > slow * 5, "bigger fitness per clock => bigger rolls");
+
+    // No clock-based escape: a flat field stays quiet for as long as it stays flat.
+    eng.pace_best_quality = None;
+    eng.pace_speed = 0.0;
+    eng.pace_carry_cross = 0.0;
+    eng.pace_carry_mut = 0.0;
+    set_rolling(&mut eng, &hashes[0], 1000.0);
+    assert_eq!(eng.deal_rolls(1), (0, 0));
+    for clock in 2..=1000 {
+        assert_eq!(
+            eng.deal_rolls(clock),
+            (0, 0),
+            "clock {clock} must not buy a roll on a flat field"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// When both paces are set, `evolve_every_updates` gates the fitness-scaled rolls: speed keeps
+/// tracking while the population has not trained enough, rolls deal once the median net gained
+/// the update threshold since the last deal, and the gate closes again after that deal.
+#[test]
+fn fitness_pace_waits_for_enough_updates_to_train() {
+    let dir = std::env::temp_dir().join(format!(
+        "gras-fitness-gate-{}-{}",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut eng = engine(&dir, 93).unwrap();
+    eng.seed_population_internal(
+        vec![
+            tiny_topology(7),
+            tiny_topology(8),
+            tiny_topology(9),
+            tiny_topology(10),
+        ],
+        Some(0.5),
+    )
+    .unwrap();
+    let hashes = eng.state.live_hashes();
+    fn set_rolling(eng: &mut CoreEngine, hash: &str, mean: f32) {
+        let mut buf = RollingBuffer::new(eng.config.ranking.smoothing_window);
+        buf.push(mean);
+        *eng.rolling_fitness.get_mut(hash).unwrap() = buf;
+    }
+    eng.config.evolution.crossover_share = 0.5;
+    eng.config.evolution.mutation_share = 0.5;
+    eng.config.evolution.evolve_every_updates = 2;
+    eng.config.evolution.evolve_every_fitness = 10.0;
+    assert_eq!(
+        eng.pace_unit_cell(),
+        "% of pop per clock at 10.00 fitness/clock (after 2 updates)"
+    );
+    for (i, mean) in [2000.0_f32, 2500.0, 3000.0].into_iter().enumerate() {
+        set_rolling(&mut eng, &hashes[i + 1], mean);
+    }
+    set_rolling(&mut eng, &hashes[0], 100.0);
+    assert_eq!(eng.deal_rolls(0), (0, 0));
+
+    // The field improves by 10 every clock, but the median net still has 0 updates: gate closed.
+    set_rolling(&mut eng, &hashes[0], 90.0);
+    assert_eq!(eng.deal_rolls(1), (0, 0));
+    set_rolling(&mut eng, &hashes[0], 80.0);
+    assert_eq!(eng.deal_rolls(2), (0, 0));
+
+    // Median gains `d = 2` updates: the gate opens, and the carried credit reaches a roll next clock.
+    for h in &hashes {
+        eng.state.net_mut(h).unwrap().step = 2;
+    }
+    set_rolling(&mut eng, &hashes[0], 70.0);
+    assert_eq!(eng.deal_rolls(3), (0, 0));
+    set_rolling(&mut eng, &hashes[0], 60.0);
+    assert_eq!(eng.deal_rolls(4), (2, 2));
+
+    // After the deal the gate resets: the median is still 2, so learning alone cannot deal again.
+    set_rolling(&mut eng, &hashes[0], 50.0);
+    assert_eq!(eng.deal_rolls(5), (0, 0));
+
+    // Two more median updates open it again.
+    for h in &hashes {
+        eng.state.net_mut(h).unwrap().step += 2;
+    }
+    set_rolling(&mut eng, &hashes[0], 40.0);
+    assert_eq!(eng.deal_rolls(6), (1, 1));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4301,12 +4945,13 @@ fn resume_warns_on_a_cull_policy_mismatch_on_both_channels() {
         .iter()
         .find(|d| d.label == "mutation_cull_policy")
         .expect("the mutation channel is named");
-    // This header was written by a run whose default is the strict-minimum arm, so that is what
-    // it records — the legacy `""` mapping is the crossover branch's business, not this one.
-    assert_eq!(row.recorded, "least-fit");
+    // This header was written by a run whose default is the spent arm, so that is what it
+    // records — the legacy `""` mapping is the crossover branch's business, not this one.
+    assert_eq!(row.recorded, "least-fit-most-updates");
     assert!(row.current.to_lowercase().contains("random"), "{drift:?}");
     assert!(
-        row.undo.contains("set_mutation_cull_policy(least-fit)"),
+        row.undo
+            .contains("set_mutation_cull_policy(least-fit-most-updates)"),
         "{drift:?}"
     );
 
@@ -5435,7 +6080,7 @@ fn learn_only_turns_a_lost_ticket_into_an_act_only_pass() {
         0.0,
         "the coin is pinned to a certain loss"
     );
-    eng.step_one_net_in_frame(&hashes[0], 6, Some(frame), false)
+    eng.step_one_net_in_frame(&hashes[0], 6, Some(frame), None)
         .expect("act-only step");
     let state = eng.state.net(&hashes[0]).unwrap();
     assert_eq!(state.step, 1, "a lost ticket buys no weight update");
@@ -5461,7 +6106,7 @@ fn learn_only_off_keeps_the_idle_path() {
     let mut eng = zero_ticket_engine(&dir, false);
     let hashes = eng.state.live_hashes();
     let frame = eng.lottery_frame().expect("armed");
-    eng.step_one_net_in_frame(&hashes[0], 6, Some(frame), false)
+    eng.step_one_net_in_frame(&hashes[0], 6, Some(frame), None)
         .expect("idle step");
     let state = eng.state.net(&hashes[0]).unwrap();
     assert_eq!(state.step, 1, "idle does not advance the training clock");

@@ -330,7 +330,7 @@ struct Cli {
     )]
     challenge_prob: f32,
 
-    /// Adam step size for the REINFORCE update.
+    /// Learning rate (the optimizer step size) for the REINFORCE update.
     #[arg(long, value_name = "F32", default_value_t = LEARNING_RATE, help_heading = "Model (RL)")]
     lr: f32,
 
@@ -361,7 +361,7 @@ struct Cli {
     )]
     obs_memory: String,
 
-    /// EMA β for `--obs-memory ema`. Clamped to `0.0 …= 1.0`.
+    /// EMA β for `--obs-memory ema`. Clamped to the range 0.0 to 1.0..
     #[arg(
         long,
         value_name = "F32",
@@ -465,7 +465,8 @@ struct Cli {
     )]
     hidden_max: usize,
 
-    /// Inputs per node: the lower sampling bound.
+    /// Input PORTS per hidden node: the lower sampling bound. `1` keeps every node a
+    /// single-stream stage; it is not the number of Input nodes (there is always one).
     #[arg(
         long,
         value_name = "N",
@@ -474,7 +475,7 @@ struct Cli {
     )]
     inputs_min: usize,
 
-    /// Inputs per node: the upper sampling bound.
+    /// Input ports per hidden node: the upper sampling bound.
     #[arg(
         long,
         value_name = "N",
@@ -483,7 +484,7 @@ struct Cli {
     )]
     inputs_max: usize,
 
-    /// Outputs per node: the lower sampling bound.
+    /// Output PORTS per hidden node: the lower sampling bound.
     #[arg(
         long,
         value_name = "N",
@@ -492,7 +493,7 @@ struct Cli {
     )]
     outputs_min: usize,
 
-    /// Outputs per node: the upper sampling bound.
+    /// Output ports per hidden node: the upper sampling bound.
     #[arg(
         long,
         value_name = "N",
@@ -529,10 +530,10 @@ struct Cli {
     )]
     dropout: f32,
 
-    /// Recurrence: every hidden node whose input width equals its output width feeds its
-    /// pre-activation back through its OWN layer once — the same weights, twice. CartPole nets
-    /// are 4 → 2, so only the hidden nodes can loop; a crossover child can drift the gene either
-    /// way.
+    /// Recurrence: every hidden node whose own layer input width (the max output width of its
+    /// wired sources) equals its output width feeds its pre-activation back through its OWN
+    /// layer once — the same weights, twice. CartPole nets are 4 → 2, so only the hidden nodes
+    /// can loop; a crossover child can drift the gene either way.
     #[arg(
         long,
         value_name = "BOOL",

@@ -41,7 +41,7 @@ use std::path::PathBuf;
 use gras::prelude::*;
 use gras::utils::cfy;
 use gras::{
-    InputForm, NlpTrainer, Sampling, TextSegmentSpec, build_or_load_seq_cache_with,
+    InputForm, NlpTrainer, Sampling, TextPrep, TextSegmentSpec, build_or_load_seq_cache_with_prep,
     generate_text_with, next_token_accuracy, next_token_mean_prob, next_token_nll,
 };
 
@@ -126,8 +126,8 @@ struct Cli {
     run_name: String,
 
     /// Bar the smoothed score must reach to END the race (window centre). Read in the
-    /// run's own direction: an accuracy bar the field reaches, or a loss bar it falls to.
-    /// Unset = the fitness default (accuracy `0.5`, loss `0.0` = no loss bar).
+    /// run's own direction: an accuracy/soft bar the field reaches, or a loss bar it falls
+    /// to. Unset = the fitness default (`0.5` for accuracy/soft, `0.0` = no loss bar).
     #[arg(long, value_name = "F32", help_heading = "Stop")]
     stop_score: Option<f32>,
 
@@ -162,6 +162,51 @@ struct Cli {
     #[arg(long, value_name = "DIR", default_value = DEFAULT_CACHE_DIR, help_heading = "Data")]
     cache_dir: PathBuf,
 
+    /// VOCAB PREP: fold the corpus to lower case before building the character vocabulary.
+    /// ON by default: README drops from V≈92 to V≈69 with no change to the text's words.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = true,
+        help_heading = "Data"
+    )]
+    lowercase: bool,
+
+    /// VOCAB PREP: replace every non-ASCII character with a space (default off). README with
+    /// `--lowercase true --ascii-only true` gives V≈50.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = false,
+        help_heading = "Data"
+    )]
+    ascii_only: bool,
+
+    /// VOCAB PREP: drop fenced code blocks and flatten markdown markers to spaces (default off).
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = false,
+        help_heading = "Data"
+    )]
+    strip_markdown: bool,
+
+    /// VOCAB PREP: map characters seen fewer than N times in the prepared corpus to a space.
+    /// `0` (default) keeps every character.
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Data")]
+    vocab_min_count: usize,
+
+    /// VOCAB PREP: keep only these literal characters; all others become spaces (default: keep
+    /// all). For a ~30-token alphabet: --keep-chars "abcdefghijklmnopqrstuvwxyz .,"
+    #[arg(long, value_name = "CHARS", help_heading = "Data")]
+    keep_chars: Option<String>,
+
     /// EMBEDDING front-end: build the Input node as a `[V, dim]` lookup table and
     /// feed it token ids instead of one-hot rows. `0` disables it (one-hot input).
     /// eli5: the table stores one vector per character, so the huge
@@ -189,13 +234,13 @@ struct Cli {
     )]
     body_pool: Vec<String>,
 
-    /// Head counts an `attn` draw picks from. A count the node's width cannot split
-    /// evenly (with an even slice per head) is repaired to a smaller one.
+    /// Head counts an `attn` draw picks from. The engine searches only counts that
+    /// split the node's width evenly, with an even slice per head for rope.
     #[arg(
         long,
         value_name = "N",
         value_delimiter = ',',
-        default_value = "4",
+        default_value = "1,2,4,8",
         help_heading = "Model (NLP)"
     )]
     heads_pool: Vec<usize>,
@@ -214,7 +259,7 @@ struct Cli {
     )]
     attn_ffn: bool,
 
-    /// Adam step size the trainer is built with.
+    /// Learning rate (the optimizer step size) the trainer is built with.
     #[arg(
         long,
         value_name = "F32",
@@ -276,6 +321,21 @@ struct Cli {
     )]
     loss_balance: f32,
 
+    /// CONTEXT WEIGHTING on the TRAINING next-token NLL: `0` = plain equal
+    /// weight for every window position (the default); `0.5` = mild blend where
+    /// later positions with more left context pay more; `1` = full linear ramp
+    /// (last position = seq_len × first). Mean-normalised, so the NLL scale stays
+    /// comparable. Fitness/ranking is unchanged — only the training gradient
+    /// changes. Combine with `--loss-balance` if you want both weights; they
+    /// multiply per position.
+    #[arg(
+        long,
+        value_name = "BLEND",
+        default_value_t = 0.0,
+        help_heading = "Train"
+    )]
+    position_weight: f32,
+
     /// Named LR schedule over the run: `constant` (default), `step_decay`,
     /// `exponential`, `multistep`, `cosine`, `onecycle`, `cyclic`, `warmup`.
     /// Bare names take the crate defaults; the parameterised form is accepted too
@@ -328,7 +388,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "N",
-        default_value_t = 1,
+        default_value_t = 2,
         help_heading = "Search space"
     )]
     inputs_max: usize,
@@ -346,7 +406,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "N",
-        default_value_t = 1,
+        default_value_t = 2,
         help_heading = "Search space"
     )]
     outputs_max: usize,
@@ -372,20 +432,21 @@ struct Cli {
     )]
     drift: f32,
 
-    /// Dropout probability applied when building the run's networks. OFF by default here: a
-    /// language-model loss is regularized by its own data breadth, and dropout on a 16-token
-    /// window mostly hides the token the next one has to be predicted from.
+    /// Dropout probability applied when building the run's networks. `0.1` is mild
+    /// regularization; `0` turns dropout off. On a 16-token window, high dropout can hide
+    /// the token the next one has to be predicted from.
     #[arg(
         long,
         value_name = "P",
-        default_value_t = 0.0,
+        default_value_t = 0.1,
         help_heading = "Search space"
     )]
     dropout: f32,
 
-    /// Recurrence: every hidden node whose input width equals its output width feeds its
-    /// pre-activation back through its OWN layer once. With an embedding input the
-    /// whole-graph sweep is off automatically; the hidden-node loops stay.
+    /// Recurrence: every hidden node whose own layer input width (the max output width of
+    /// its wired sources) equals its own output width feeds its pre-activation back through
+    /// its OWN layer once. With an embedding input the whole-graph sweep is off
+    /// automatically; the hidden-node loops stay.
     #[arg(
         long,
         value_name = "BOOL",
@@ -397,17 +458,13 @@ struct Cli {
     recur: bool,
 
     /// Candidates one mutation may spend clearing the floor; the most novel refusal is taken anyway.
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = 5,
-        help_heading = "Search space"
-    )]
+    #[arg(long, value_name = "N", default_value_t = 5, help_heading = "Mutation")]
     mutation_novelty_draws: usize,
 
-    /// Characters the champion writes after the race (one at a time).
-    /// eli5: `0` turns the card off; anything else is appended to `--prompt` and
-    /// printed once the race's final table is done.
+    /// Characters each generation card writes (one at a time). `0` turns every
+    /// card off. Otherwise cards are printed at checkpoint ticks, and after the
+    /// final table the champion is shown twice: greedy (`--sample 0`) and sampled
+    /// at T=1 (`--sample 1`) with the same seed, so the difference is visible.
     #[arg(
         long,
         value_name = "N",
@@ -426,10 +483,11 @@ struct Cli {
     )]
     prompt: String,
 
-    /// Decoding temperature for the generation card: `0` = greedy argmax (the
-    /// default, and the microsecond-cheap reading), `1` = draw from the net's own
-    /// softmax, lower = sharper. Sampling shows what the loss actually trained; an
-    /// argmax loop on one character is the mode of an underfit distribution.
+    /// Decoding temperature for CHECKPOINT generation cards: `0` = greedy argmax
+    /// (the default), `1` = draw from the net's own softmax, lower = sharper. The
+    /// final stop cards always show both: greedy (`0`) and T=1 (`1`). Sampling
+    /// shows what the loss actually trained; an argmax loop on one character is
+    /// the mode of an underfit distribution.
     #[arg(
         long,
         value_name = "T",
@@ -525,12 +583,21 @@ fn corpus_continuation(corpus: &str, prompt: &str, chars: usize) -> String {
 }
 
 fn main() {
+    // `--batch-resample` defaults ON in `common::EngineArgs`: sentence segments come from
+    // random places in the corpus every clock unless `--batch-resample false` is passed.
     let cli = <Cli as clap::Parser>::parse();
     let log_level = common::init_logging(&cli.log_level);
 
-    // STEP 1 — data: corpus → vocabulary → cached `[n, T, V]` (or `[n, T]` ids) segments.
-    // eli5: the cache is keyed by the corpus and the knobs, so a rerun is a disk
-    // read; changing `T` gets a different folder instead of stale tensors.
+    // STEP 1 — data: corpus → prepared text → vocabulary → cached `[n, T, V]` (or `[n, T]` ids)
+    // segments. The preparation runs BEFORE the vocabulary exists, so its rules decide the
+    // alphabet; the cache key hashes the prepared text. `--lowercase` is ON by default.
+    let prep = TextPrep {
+        lowercase: cli.lowercase,
+        ascii_only: cli.ascii_only,
+        strip_markdown: cli.strip_markdown,
+        min_count: cli.vocab_min_count,
+        keep_chars: cli.keep_chars.clone(),
+    };
     let spec = TextSegmentSpec {
         seq_len: cli.seq_len,
         text_segments: cli.text_segments,
@@ -543,7 +610,13 @@ fn main() {
     } else {
         InputForm::OneHot
     };
-    let cache = match build_or_load_seq_cache_with(&cli.corpus, &cli.cache_dir, spec, form) {
+    let cache = match build_or_load_seq_cache_with_prep(
+        &cli.corpus,
+        &cli.cache_dir,
+        spec,
+        form,
+        prep.clone(),
+    ) {
         Ok(cache) => cache,
         Err(e) => common::die(format!("cannot build the sequence cache: {e}")),
     };
@@ -592,18 +665,37 @@ fn main() {
     // per-token weights, so a character seen once is not drowned by the space.
     // The WEIGHTS are built from the whole cached token stream (the same one the
     // segments were cut from), not from a single batch.
-    let trainer = if cli.loss_balance > 0.0 {
-        let tokens = gras::load_tokens(&cache.dir).unwrap_or_default();
-        let mut counts = vec![0u64; vocab_size];
-        for &t in &tokens {
-            if let Some(c) = counts.get_mut(t) {
-                *c += 1;
+    let position_weight = if cli.position_weight.is_finite() {
+        cli.position_weight.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let trainer = if cli.loss_balance > 0.0 || position_weight > 0.0 {
+        let weights = if cli.loss_balance > 0.0 {
+            let tokens = gras::load_tokens(&cache.dir).unwrap_or_default();
+            let mut counts = vec![0u64; vocab_size];
+            for &t in &tokens {
+                if let Some(c) = counts.get_mut(t) {
+                    *c += 1;
+                }
             }
-        }
-        let weights = gras::inverse_frequency_weights(&counts, cli.loss_balance, 10.0);
-        let loss: BoxedLossFn =
-            Box::new(move |pred, y| gras::next_token_weighted_nll_loss(pred, y, &weights));
-        trainer.with_loss(loss, format!("next_token_nll_balanced{}", cli.loss_balance))
+            gras::inverse_frequency_weights(&counts, cli.loss_balance, 10.0)
+        } else {
+            vec![1.0f32; vocab_size]
+        };
+        let label = match (cli.loss_balance > 0.0, position_weight > 0.0) {
+            (true, true) => format!(
+                "next_token_nll_balanced{}_position{}",
+                cli.loss_balance, position_weight
+            ),
+            (true, false) => format!("next_token_nll_balanced{}", cli.loss_balance),
+            (false, true) => format!("next_token_nll_position{position_weight}"),
+            (false, false) => unreachable!("the branch requires one loss weight"),
+        };
+        let loss: BoxedLossFn = Box::new(move |pred, y| {
+            gras::next_token_weighted_nll_loss_with_position(pred, y, &weights, position_weight)
+        });
+        trainer.with_loss(loss, label)
     } else {
         trainer
     };
@@ -689,8 +781,10 @@ fn main() {
     // evolves. The vocab/prompt are cloned in, because the hook outlives them.
     if cli.generate > 0 {
         let vocab = cache.vocab.clone();
-        let prompt = cli.prompt.clone();
-        let corpus = std::fs::read_to_string(&cli.corpus).unwrap_or_default();
+        // Prepare the prompt and the corpus with the SAME rules the vocabulary was built from,
+        // so a lower-cased model sees lower-cased context and the chat card compares alike.
+        let prompt = prep.prepare_prompt(&cli.prompt);
+        let corpus = prep.prepare(&std::fs::read_to_string(&cli.corpus).unwrap_or_default());
         let chars = cli.generate;
         let seq_len = cli.seq_len;
         let sampling = Sampling::new(cli.sample, cli.sample_seed);
@@ -727,17 +821,22 @@ fn main() {
             eprintln!("generation skipped: no champion was graded");
             return;
         };
-        let corpus = std::fs::read_to_string(&cli.corpus).unwrap_or_default();
-        print_generation(
-            "at stop",
-            net,
-            &cache.vocab,
-            &cli.prompt,
-            cli.generate,
-            cli.seq_len,
-            engine.device(),
-            &corpus,
-            Sampling::new(cli.sample, cli.sample_seed),
-        );
+        let corpus = prep.prepare(&std::fs::read_to_string(&cli.corpus).unwrap_or_default());
+        let prompt = prep.prepare_prompt(&cli.prompt);
+        // The final table gets both arms side by side: greedy (sample 0) and a
+        // temperature-1 draw (sample 1) with the same seed, so the difference is visible.
+        for (moment, temperature) in [("at stop · sample 0", 0.0), ("at stop · sample 1", 1.0)] {
+            print_generation(
+                moment,
+                net,
+                &cache.vocab,
+                &prompt,
+                cli.generate,
+                cli.seq_len,
+                engine.device(),
+                &corpus,
+                Sampling::new(temperature, cli.sample_seed),
+            );
+        }
     }
 }

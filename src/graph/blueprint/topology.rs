@@ -51,13 +51,17 @@ pub struct TopologyOptions {
     /// Output dimension of the network (set on the Output node's layer).
     /// `None` = infer from the dataset at run start.
     pub output_dim: Option<usize>,
-    /// RECURRENCE: every HIDDEN node whose input width equals its output width feeds its
-    /// PRE-activation back through its OWN layer once (shared weights, no new parameters), and
-    /// a net whose input width also equals its output width sweeps the whole graph twice. The
-    /// build gates each loop on the node's dims, so a `784 → 10` net still loops its `64 → 64`
-    /// hidden nodes; the gene is carried in the blueprint so a newborn inherits it, a crossover
-    /// child can drift it, and a replay rebuilds the same net. `true` (the default) is the loop;
-    /// `false` is the ordinary single pass.
+    /// RECURRENCE: every HIDDEN node whose own layer input width equals its output width feeds
+    /// its PRE-activation back through its OWN layer once (shared weights, no new parameters).
+    /// A hidden node's input width is the max output width of its wired sources (or the graph's
+    /// effective hidden width when it has none), so mixed-width sources loop only when that max
+    /// equals the node's own output width. A net whose input width also equals its output width
+    /// sweeps the whole graph twice, unless the input is an embedding table (its first layer
+    /// reads token ids, so float feedback cannot enter it). The build gates each loop on the
+    /// node's dims, so a `784 → 10` net still loops its `64 → 64` hidden nodes; the gene is
+    /// carried in the blueprint so a newborn inherits it, a crossover child can drift it, and a
+    /// replay rebuilds the same net. `true` (the default) is the loop; `false` is the ordinary
+    /// single pass.
     #[serde(default)]
     pub recur: bool,
     /// Dropout probability the engine used when building this topology's network —

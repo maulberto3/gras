@@ -22,6 +22,14 @@ impl RaceConfigBuilder {
         self
     }
 
+    /// RANK-ONE SHIELD (default `false` = off): `true` makes the net holding rank 1 of
+    /// the live ranking cull-immune for the whole run; the shield follows the place, not
+    /// the identity.
+    pub fn set_pop_shield_rank_one(mut self, on: bool) -> Self {
+        self.cfg.population.shield_rank_one = on;
+        self
+    }
+
     /// Recovery updates: how many EXTRA real updates a net may take in the same clock when the one it just took left its reading worse than it was (see…
     pub fn set_pop_recovery_retries(mut self, k: usize) -> Self {
         self.cfg.population.recovery_retries = k;

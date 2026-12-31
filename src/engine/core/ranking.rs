@@ -114,13 +114,12 @@ impl CoreEngine {
         self.ranked_live_impl(true)
     }
 
-    /// The net holding rank 1 of the live ranking — the CHAMPION SEAT, and the one net no cull may
-    /// take. `None` when no live net carries a reading (nothing is ranked yet), in which case no
-    /// net is protected and the cull policies answer alone.
+    /// The net holding rank 1 of the live ranking — the CHAMPION SEAT. With the
+    /// rank-one shield on (`set_pop_shield_rank_one`) no cull may take it; `None` when no
+    /// live net carries a reading (nothing is ranked yet).
     ///
     /// The immunity follows the PLACE, not the identity: whoever stands first is shielded, and a
-    /// net that falls off the top loses the shield the same clock. That is what keeps a long run
-    /// from spending its own best net — the one rank a run can never rebuild once it is gone.
+    /// net that falls off the top loses the shield the same clock.
     pub(crate) fn top_ranked_net(&self) -> Option<String> {
         self.ranked_live().into_iter().next().map(|(h, _)| h)
     }
@@ -239,6 +238,17 @@ impl CoreEngine {
             .ranked_live()
             .into_iter()
             .rev()
+            .map(|(h, _)| h)
+            .take(count)
+            .collect())
+    }
+
+    /// The best live net hashes by smoothed fitness, best-first (mirror of
+    /// `worst_nets_by_smoothed_fitness`). Caller filters shields.
+    pub(crate) fn best_nets_by_smoothed_fitness(&self, count: usize) -> Result<Vec<String>> {
+        Ok(self
+            .ranked_live()
+            .into_iter()
             .map(|(h, _)| h)
             .take(count)
             .collect())

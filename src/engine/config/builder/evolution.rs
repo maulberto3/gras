@@ -35,10 +35,14 @@ impl RaceConfigBuilder {
         self
     }
 
-    /// The pace's escape (see [`Self::set_evolution_every_updates`]): deal the clock-paced count
-    /// after this many clocks with no deal. `0` = no escape.
-    pub fn set_evolution_max_wait(mut self, clocks: usize) -> Self {
-        self.cfg.evolution.evolve_max_wait = clocks;
+    /// FITNESS PACE (`0.0` = off): each channel scales its rolls with the field's learning speed
+    /// in fitness per clock — a smoothed direction-aware gain of this much per clock deals the
+    /// full clock batch (`share · pop`). When [`Self::set_evolution_every_updates`] is also
+    /// non-zero, its update count is a training gate: no rolls deal until the median net gained
+    /// that many updates since the last deal.
+    pub fn set_evolution_every_fitness(mut self, gain: f32) -> Self {
+        self.cfg.evolution.evolve_every_fitness =
+            if gain.is_finite() { gain.max(0.0) } else { 0.0 };
         self
     }
 
@@ -68,8 +72,8 @@ impl RaceConfigBuilder {
         self
     }
 
-    /// Parent-selection method for the crossover draw (default [`SelectionMethod::Roulette`]:
-    /// fitness-proportionate, never deterministic).
+    /// Parent-selection method for the crossover draw (default [`SelectionMethod::RouletteUpdates`]:
+    /// fitness × updates roulette, never deterministic).
     pub fn set_crossover_selection(mut self, method: SelectionMethod) -> Self {
         self.cfg.evolution.crossover_selection = method;
         self

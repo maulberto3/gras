@@ -85,9 +85,17 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
     // ── Recurrence — the loop gene, ALWAYS printed so on / off / inert are diffable ──
     let in_dim = graph.options.input_dim;
     let out_dim = graph.options.output_dim;
-    let qualifies = matches!((in_dim, out_dim), (Some(i), Some(o)) if i == o);
-    // Hidden nodes whose OWN widths match: each hands its pre-activation back through its own
-    // layer once. This is the loop that can fire on a 784 → 10 net.
+    let input_embeds = graph
+        .nodes
+        .first()
+        .map(|n| n.body.is_embedding())
+        .unwrap_or(false);
+    let widths_match = matches!((in_dim, out_dim), (Some(i), Some(o)) if i == o);
+    // Build only sweeps the whole graph when the input is not an embedding table: an
+    // embedding's first layer reads token ids, so float output feedback cannot enter it.
+    let qualifies = !input_embeds && widths_match;
+    // Hidden nodes whose OWN layer widths match: each hands its pre-activation back through its
+    // own layer once. This is the loop that can fire on a 784 → 10 net.
     let node_loops = crate::utils::graph_utils::looping_nodes(graph);
     let dims = format!(
         "input {} · output {}",
@@ -107,17 +115,23 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
             .collect::<Vec<_>>()
             .join(", ");
         out.push_str(&format!(
-            "**On — {n} hidden node loop{}** ({dims}): {list}. Each hands its PRE-activation back through the SAME layer once — shared weights, no extra parameters, and the gradients unroll over both passes. The gate is `in_dim == out_dim` on the node itself, so this fires inside nets whose outer widths could never match.\n\n",
+            "**On — {n} hidden node loop{}** ({dims}): {list}. Each hands its PRE-activation back through the SAME layer once — shared weights, no extra parameters, and the gradients unroll over both passes. Here `in_dim` is the widest output width among the node's wired sources (`out_dim` is the node's own output width); mixed-width sources are bridged before the node, so the node layer's own input and output widths must still match. This fires inside nets whose outer widths could never match.\n\n",
             if n == 1 { "" } else { "s" }
         ));
         if qualifies {
             out.push_str("The network-level loop runs too: the input and output widths match, so the Output node's pre-activation also comes back in as the network input, doubling the whole sweep.\n\n");
+        } else if widths_match && input_embeds {
+            out.push_str("The network-level loop stays off because the input is an embedding table: it reads token ids, so float output feedback cannot enter the first layer. The loops live inside the hidden nodes above.\n\n");
         } else {
             out.push_str("The network-level loop stays off — the input and output widths differ — so the graph itself runs ONE sweep; the loops live inside the hidden nodes above.\n\n");
         }
     } else if qualifies {
         out.push_str(&format!(
             "**On — one loop, two sweeps** ({dims}). The Output node's PRE-activation is fed back as the network input, so the output takes the same hidden path twice through the SAME layers — shared weights, no extra parameters, and the gradients unroll over both sweeps. The widths match, so the feedback fits the first layer.\n\n"
+        ));
+    } else if widths_match && input_embeds {
+        out.push_str(&format!(
+            "**On, but inert** ({dims}). The input is an embedding table: it reads token ids, so float output feedback cannot enter the first layer, and no hidden node's own layer has matching input and output widths; this net runs ONE sweep. Drift can flip the gene either way.\n\n"
         ));
     } else {
         out.push_str(&format!(
@@ -495,7 +509,7 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
     out.push_str("|---|---|");
     out.push_str("\n| **Box border thickness (Graph)** | node width (`hidden_dim`, scaled min→max within this net). |");
     out.push_str("\n| **Wire thickness (Graph)** | hop distance — thick = long-range skip, thin = neighbor. |");
-    out.push_str("\n| **Box height (Wiring diagram)** | the node's port count (`max(i, o)`, scaled min→max within this net) — a tall box is a wide fan-in/fan-out node. Wire thickness is a Graph-only channel by design; in the text diagram, hop distance is the `N hops <<<<` marker in the edge list. |");
+    out.push_str("\n| **Box height (Wiring diagram)** | the node's port count (`max(i, o)`, scaled min→max within this net) — a tall box is a wide fan-in/fan-out node. Wire thickness is a Graph-only channel by design; in the text diagram, hop distance is the `N hops <<<<` marker in the edge list (topological level skips, the same measure as the graph stroke and `H`). |");
     out.push_str("\n| **Box label (Graph)** | `H<id> <combine>→lin→<std> <dim>` — the node's internal ops in EXECUTION order: gather (a port whose source width differs is bridged) → `combine` → body → `std` → dropout → per-port activation. Activation is NOT here: it lives on each outgoing arrow. |");
     out.push_str("\n| **Box shape (Graph) & kind letter (Wiring diagram)** | the node's BODY gene. A rectangle labelled `H<id> …→lin→…` (ASCII `H`) runs the dense map `x·Wᵀ + b`; a HEXAGON labelled `H<id> …→attn×<heads>→…` (ASCII `A`, trailing `attn×<heads>`) runs multi-head self-attention over the time axis; a CYLINDER labelled `in ids V=<vocab> / emb → <dim>` (ASCII `E`, trailing `emb→<dim>`) is the embedding table that reads token ids. Shape is the channel a reader sees before reading any label, so the three bodies never look alike. |");
     out.push_str("\n| **Arrow label (Graph)** | the wire's own activation — per-port, so one node can emit `mish` to one neighbor and `tanh` to another. Equal labels from the same node = same signal; duplicates are impossible (dedup collapses them). |");
@@ -511,7 +525,7 @@ pub fn topology_markdown(graph: &Topology, net: Option<&Network>) -> String {
     out.push_str("\n| **Nodes table → `Body`** | the body gene: `lin` = the dense map, `attn×<heads>` = multi-head self-attention, `emb→<dim>` = the lookup table that reads token ids. The same fact the box shape encodes. Only a hidden node can carry attention, and only the Input node can carry the table; a row that has neither reads `lin`. |");
     out.push_str("\n| **Nodes table → `Recur`** | `yes` = this hidden node runs its own layer a SECOND time (its pre-activation goes back through it, shared weights); `no` = one pass — the gene is off, the node is Input/Output, or its widths differ (`64 → 48`). |");
     out.push_str("\n| **`x2` / `↻` (Wiring diagram, Graph)** | recurrence: the node loops once. `x2` is the ASCII label suffix; `↻` the mermaid label suffix and the dashed self-loop `n2 -.- n2`. Not a wire — wire counts and hop markers do not include it. |");
-    out.push_str("\n| **Edge list & wiring diagram** | one line per wire, exact ports (`n0_o1 → n2_i0`); `<<<<` = long jump; `▶ ◀ *` = wired out / wired in / orphaned; a `loops (N):` header names the hidden nodes that loop (`x2`), and `[x2 source]` marks a wire leaving one. |");
+    out.push_str("\n| **Edge list & wiring diagram** | one line per wire, exact ports (`n0_o1 → n2_i0`); `N hops` and `<<<<` count topological level skips (the same measure as graph wire thickness and `H`, not node-id gaps); `▶ ◀ *` = wired out / wired in / orphaned; a `loops (N):` header names the hidden nodes that loop (`x2`), and `[x2 source]` marks a wire leaving one. |");
     out.push('\n');
 
     out
@@ -611,6 +625,36 @@ mod tests {
         assert!(md.contains("n1 64 → 64"), "{md}");
         assert!(md.contains("network-level loop stays off"), "{md}");
         assert!(!md.contains("on, inert"), "{md}");
+    }
+
+    /// An embedding input reads token ids, so matching outer widths (V → V) still do not
+    /// give the network-level sweep a float entry point; hidden-node loops still run.
+    #[test]
+    fn embedding_input_never_claims_a_network_level_loop() {
+        let mut g = Topology::new(0, None);
+        g.options.input_dim = Some(8);
+        g.options.output_dim = Some(8);
+        g.options.embedding_dim = Some(4);
+        g.options.recur = true;
+        g.nodes.push(Node::new_input(0, 1));
+        let mut hidden = Node::new_hidden(1, 1, 1);
+        hidden.hidden_dim = Some(4);
+        g.nodes.push(hidden);
+        let mut out = Node::new_output(2, 1, 1);
+        out.hidden_dim = Some(8);
+        g.nodes.push(out);
+        g.refresh_labels();
+        g.finalize();
+        let net = Network::build(&g, flodl::Device::CPU).unwrap();
+        assert!(!net.recur_outer);
+        let md = topology_markdown(&g, Some(&net));
+        assert!(md.contains("1 hidden node loop"), "{md}");
+        assert!(md.contains("`in_dim` is the widest output width"), "{md}");
+        assert!(
+            md.contains("network-level loop stays off because the input is an embedding"),
+            "{md}"
+        );
+        assert!(!md.contains("network-level loop runs too"), "{md}");
     }
 
     /// The loop is a GENE in the file: on / off / inert all print, and a live net's zero-probe

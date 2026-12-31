@@ -146,12 +146,6 @@ pub(crate) fn drift_body_genes(
         run_seed ^ GENE_SALT_BODY,
         clock * 1024 + child_idx,
     ));
-    let default_heads = [2usize, 4];
-    let heads_pool = if heads_pool.is_empty() {
-        &default_heads[..]
-    } else {
-        heads_pool
-    };
     for node in topo.nodes.iter_mut() {
         if node.kind != NodeKind::Hidden || rng.f32() >= p {
             continue;
@@ -159,8 +153,11 @@ pub(crate) fn drift_body_genes(
         node.body = if !body_pool[rng.usize(..body_pool.len())] {
             NodeBodyGene::Linear
         } else {
-            let heads = heads_pool[rng.usize(..heads_pool.len())].max(1);
-            NodeBodyGene::Attn { heads }.repaired_for_width(node.hidden_dim.unwrap_or(0))
+            crate::engine::founding::pool::draw_attn_gene(
+                node.hidden_dim.unwrap_or(0),
+                heads_pool,
+                &mut rng,
+            )
         };
     }
 }

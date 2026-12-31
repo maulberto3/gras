@@ -87,10 +87,11 @@ py: cove pymod ## rebuild the editable Python extension into .venv (maturin deve
 
 # The notebook is committed WITH its outputs: execute every code cell in a fresh
 # namespace (reverse order, per AGENTS.md rule 18) and rewrite the stored outputs
-# with the extension `py` just built. A failing cell aborts without writing.
+# with the extension `pymod` just built. A failing cell aborts without writing.
 # The crate README's measured tables are then refreshed FROM those outputs, so the
 # numbers and the notebook a reader can rerun cannot disagree.
-notebook: py ## execute the tour's code cells and refresh its outputs + README tables
+# Only the extension is needed here; `ci` still runs the full checks separately.
+notebook: pymod ## execute the tour's code cells and refresh its outputs + README tables
 	$(ENV) .venv/bin/python python/run_notebook.py
 	$(ENV) .venv/bin/python python/readme_tables.py
 
@@ -112,7 +113,7 @@ notebook: py ## execute the tour's code cells and refresh its outputs + README t
 # no artifacts with target_cpu, so running `ci` with BACKEND=cuda rebuilds the
 # entire graph a second time (coverage and notebook included). The CUDA half is
 # its own optional gate: `make ci-cuda`.
-ci: notebook ## py rebuild, clean+build+fmt+clippy, tests+cove, packaging, py tests
+ci: py notebook ## py rebuild, clean+build+fmt+clippy, tests+cove, packaging, py tests
 	$(ENV) cargo publish -p gras -q --dry-run --locked --allow-dirty
 	$(ENV) rm -rf dist && uvx maturin@1.15.0 build -q --release --out dist $${GRAS_FEATURES}
 	uvx maturin@1.15.0 sdist --out dist

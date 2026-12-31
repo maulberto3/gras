@@ -18,7 +18,7 @@
 //!    positions". That shape is what attention wants and what the tabular trainer
 //!    already consumes once [`Dataset::dims`] looks at the last axis.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -131,6 +131,117 @@ impl Vocab {
             .collect();
         Ok(Vocab { chars })
     }
+}
+
+// ── text preparation ──────────────────────────────────────────────────────
+
+/// Text preparation applied BEFORE the character vocabulary is built.
+///
+/// eli5: the vocabulary is every distinct character the prepared text uses. These switches
+/// shrink it on purpose — fold case, drop non-ASCII, flatten markdown, map rare characters
+/// to space, or keep a fixed alphabet — so a model has fewer classes to learn on a small
+/// machine. The crate default is the identity, so existing caches and runs replay bit for bit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextPrep {
+    /// Fold every character to lower case before the vocabulary is built.
+    pub lowercase: bool,
+    /// Replace every non-ASCII character with a space.
+    pub ascii_only: bool,
+    /// Drop fenced code blocks and flatten markdown markers (# * _ [ ] ( ) > | and backticks) to spaces.
+    pub strip_markdown: bool,
+    /// Replace every character seen fewer than this many times in the prepared corpus with a
+    /// space (`0` or `1` = keep every character).
+    pub min_count: usize,
+    /// Keep only the characters in this literal set; every other character becomes a space.
+    /// `None` = keep every character. Example: `Some("abcdefghijklmnopqrstuvwxyz .,".to_string())`.
+    pub keep_chars: Option<String>,
+}
+
+impl TextPrep {
+    /// Prepare raw corpus text for vocabulary building and tokenisation.
+    pub fn prepare(&self, text: &str) -> String {
+        self.prepare_inner(text, true)
+    }
+
+    /// Prepare text fed through an existing vocabulary (a generation prompt): run the same
+    /// character rules, but skip the corpus-frequency cutoff so the prompt is not rewritten by
+    /// its own character counts. A character missing from the prepared vocabulary still encodes
+    /// as `UNK_ID`.
+    pub fn prepare_prompt(&self, text: &str) -> String {
+        self.prepare_inner(text, false)
+    }
+
+    fn prepare_inner(&self, text: &str, apply_min_count: bool) -> String {
+        // Order: markdown -> lower case -> ASCII/keep set -> rare-char cutoff. The same order
+        // runs for the corpus and a prompt, so the prompt meets the alphabet it was trained on.
+        let mut out = if self.strip_markdown {
+            strip_markdown(text)
+        } else {
+            text.to_string()
+        };
+        if self.lowercase {
+            out = out.chars().flat_map(char::to_lowercase).collect();
+        }
+        if self.ascii_only || self.keep_chars.is_some() {
+            out = out
+                .chars()
+                .map(|c| {
+                    if self.ascii_only && !c.is_ascii() {
+                        ' '
+                    } else if let Some(keep) = &self.keep_chars {
+                        if keep.contains(c) { c } else { ' ' }
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+        }
+        if apply_min_count && self.min_count > 1 {
+            let mut counts: HashMap<char, usize> = HashMap::new();
+            for c in out.chars() {
+                *counts.entry(c).or_insert(0) += 1;
+            }
+            out = out
+                .chars()
+                .map(|c| {
+                    if counts.get(&c).copied().unwrap_or(0) < self.min_count {
+                        ' '
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+        }
+        out
+    }
+}
+
+/// Flatten markdown to plain prose: drop fenced code blocks, replace marker characters with
+/// spaces. Deterministic and allocation-light; no markdown parser needed.
+fn strip_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence = false;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            if !in_fence && !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        for c in line.chars() {
+            if matches!(c, '#' | '*' | '_' | '`' | '[' | ']' | '(' | ')' | '>' | '|') {
+                out.push(' ');
+            } else {
+                out.push(c);
+            }
+        }
+    }
+    out
 }
 
 // ── text segments ─────────────────────────────────────────────────────────
@@ -355,10 +466,25 @@ pub fn build_or_load_with(
     spec: TextSegmentSpec,
     form: InputForm,
 ) -> Result<SeqCache> {
-    let text = fs::read_to_string(corpus).map_err(|source| DataError::Io {
+    build_or_load_with_prep(corpus, root, spec, form, TextPrep::default())
+}
+
+/// [`build_or_load_with`], with [`TextPrep`] applied before the vocabulary is built.
+///
+/// The cache key hashes the PREPARED text, so two preparations that change the characters
+/// land in their own folders and never share stale tokens or a vocabulary.
+pub fn build_or_load_with_prep(
+    corpus: &Path,
+    root: &Path,
+    spec: TextSegmentSpec,
+    form: InputForm,
+    prep: TextPrep,
+) -> Result<SeqCache> {
+    let raw = fs::read_to_string(corpus).map_err(|source| DataError::Io {
         path: corpus.display().to_string(),
         source,
     })?;
+    let text = prep.prepare(&raw);
     let vocab = Vocab::from_text(&text);
     let tokens = vocab.encode(&text);
     let stride = spec.stride(tokens.len());
@@ -849,6 +975,86 @@ mod tests {
 
         let again = build_or_load(&corpus, &root.join("attn"), spec).unwrap();
         assert!(again.rebuilt, "a forged meta must trigger a rebuild");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Text preparation shrinks the alphabet deterministically, and a prompt keeps its own
+    /// characters (the corpus frequency cutoff is not applied twice).
+    #[test]
+    fn text_prep_shrinks_the_vocabulary() {
+        let lower = TextPrep {
+            lowercase: true,
+            ..TextPrep::default()
+        };
+        assert_eq!(lower.prepare("Hello, World!\r\n"), "hello, world!\r\n");
+
+        let ascii = TextPrep {
+            lowercase: true,
+            ascii_only: true,
+            ..TextPrep::default()
+        };
+        assert_eq!(ascii.prepare("café — ok"), "caf    ok");
+
+        let keep = TextPrep {
+            lowercase: true,
+            keep_chars: Some("abcdefghijklmnopqrstuvwxyz .,".to_string()),
+            ..TextPrep::default()
+        };
+        assert_eq!(keep.prepare("Hi, there!"), "hi, there ");
+
+        let rare = TextPrep {
+            min_count: 2,
+            ..TextPrep::default()
+        };
+        assert_eq!(rare.prepare("aab c"), "aa   ");
+        assert_eq!(rare.prepare_prompt("aab"), "aab");
+
+        let md = TextPrep {
+            strip_markdown: true,
+            ..TextPrep::default()
+        };
+        let flat = md.prepare("# Title *x*\n```\ncode\n```\nend\n");
+        assert!(!flat.contains("code"));
+        assert!(flat.contains("Title"));
+        assert!(flat.contains("end"));
+        assert!(!flat.contains('#') && !flat.contains('*'));
+    }
+
+    /// A prepared corpus has its own cache folder and reloads from it; the raw cache keeps
+    /// the old characters and stays untouched.
+    #[test]
+    fn prepared_corpus_builds_its_own_cache_folder() {
+        let root = temp_dir();
+        let corpus = root.join("corpus.txt");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&corpus, "Abc ABC abc").unwrap();
+        let spec = TextSegmentSpec {
+            seq_len: 3,
+            text_segments: 2,
+        };
+        let raw = build_or_load(&corpus, &root, spec).unwrap();
+        let lower = TextPrep {
+            lowercase: true,
+            ..TextPrep::default()
+        };
+        let prepared =
+            build_or_load_with_prep(&corpus, &root, spec, InputForm::OneHot, lower.clone())
+                .unwrap();
+        assert!(prepared.rebuilt);
+        assert_ne!(raw.dir, prepared.dir);
+        assert!(prepared.vocab.len() < raw.vocab.len());
+        assert!(
+            prepared
+                .vocab
+                .chars()
+                .iter()
+                .all(|c| !c.is_ascii_uppercase())
+        );
+
+        let again =
+            build_or_load_with_prep(&corpus, &root, spec, InputForm::OneHot, lower).unwrap();
+        assert!(!again.rebuilt, "the prepared cache is reusable");
+        assert_eq!(again.dir, prepared.dir);
         let _ = fs::remove_dir_all(&root);
     }
 

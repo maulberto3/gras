@@ -279,6 +279,46 @@ pub(crate) fn attn_width_error(cfg: &RaceConfig) -> Option<String> {
     None
 }
 
+/// Head counts from `heads_pool` that a node of `width` can build: the count must
+/// divide the width and the per-head slice must be even for rope.
+///
+/// eli5: this is the TRANSFORMER's heads search filter — sample only from legal
+/// counts instead of drawing an illegal one and repairing it afterwards.
+pub(crate) fn legal_heads(width: usize, heads_pool: &[usize]) -> Vec<usize> {
+    if width == 0 {
+        return Vec::new();
+    }
+    heads_pool
+        .iter()
+        .map(|&h| h.max(1))
+        .filter(|&h| width % h == 0 && (width / h) % 2 == 0)
+        .collect()
+}
+
+/// Draw one attention body for a node of `width` from the head pool.
+///
+/// eli5: search over the legal head counts only. If the pool has no legal count
+/// for this width, keep the old repair fallback so an odd width still becomes Linear.
+pub(crate) fn draw_attn_gene(
+    width: usize,
+    heads_pool: &[usize],
+    rng: &mut fastrand::Rng,
+) -> NodeBodyGene {
+    let default_heads = [2usize, 4];
+    let pool = if heads_pool.is_empty() {
+        &default_heads[..]
+    } else {
+        heads_pool
+    };
+    let legal = legal_heads(width, pool);
+    if !legal.is_empty() {
+        let heads = legal[rng.usize(..legal.len())];
+        return NodeBodyGene::Attn { heads };
+    }
+    let heads = pool[rng.usize(..pool.len())].max(1);
+    NodeBodyGene::Attn { heads }.repaired_for_width(width)
+}
+
 /// Draw one body gene for a node of `width` from the run's pools.
 ///
 /// eli5: a linear-only pool returns `Linear` WITHOUT touching the rng, so adding this
@@ -295,13 +335,7 @@ pub(crate) fn draw_body_gene(
     if !pool[rng.usize(..pool.len())] {
         return NodeBodyGene::Linear;
     }
-    let heads_pool = if cfg.topology.heads_pool.is_empty() {
-        vec![2, 4]
-    } else {
-        cfg.topology.heads_pool.clone()
-    };
-    let heads = heads_pool[rng.usize(..heads_pool.len())].max(1);
-    NodeBodyGene::Attn { heads }.repaired_for_width(width)
+    draw_attn_gene(width, &cfg.topology.heads_pool, rng)
 }
 
 /// `feature_split_pool` — how a NEWBORN's input→hidden mask rows are drawn.
@@ -349,7 +383,7 @@ impl SearchPool for FeatureSplitPool {
 mod tests {
     use super::{
         ActivationPool, BodyPool, CombineOpPool, CrossoverOpsPool, FeatureSplitPool, SearchPool,
-        StandardizePool, names, resolve,
+        StandardizePool, draw_attn_gene, legal_heads, names, resolve,
     };
     use crate::engine::config::RaceConfig;
     use crate::evolution::crossover::CrossoverOp;
@@ -437,6 +471,54 @@ mod tests {
                 CrossoverOp::Uniform,
                 CrossoverOp::OnePointTail
             ]
+        );
+    }
+
+    /// The heads search keeps only counts the node width can actually split, so a
+    /// sampled transformer head count never needs repair.
+    #[test]
+    fn legal_heads_filters_by_width_and_even_slice() {
+        let pool = [1usize, 2, 4, 8];
+        assert_eq!(legal_heads(12, &pool), vec![1, 2]);
+        assert_eq!(legal_heads(8, &pool), vec![1, 2, 4]);
+        assert_eq!(legal_heads(10, &pool), vec![1]);
+        assert!(
+            legal_heads(7, &pool).is_empty(),
+            "odd width has no rope split"
+        );
+        assert_eq!(legal_heads(8, &[0]), vec![1]);
+        assert!(legal_heads(0, &pool).is_empty(), "unknown width defers");
+    }
+
+    #[test]
+    fn attn_draw_searches_only_legal_heads() {
+        let pool = [1usize, 2, 4, 8];
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..64u64 {
+            let mut rng = fastrand::Rng::with_seed(seed);
+            let body = draw_attn_gene(12, &pool, &mut rng);
+            let heads = body.heads().expect("width 12 must keep attention");
+            assert!(pool.contains(&heads), "{heads} came from outside the pool");
+            assert_eq!(12 % heads, 0, "{heads} heads cannot split 12");
+            assert_eq!(12 / heads % 2, 0, "rope needs an even slice per head");
+            seen.insert(heads);
+        }
+        assert_eq!(seen, [1usize, 2].into_iter().collect());
+    }
+
+    #[test]
+    fn attn_draw_falls_back_when_no_pool_head_is_legal() {
+        // Pool [4] has no legal split for width 12; the repair ladder keeps the old
+        // result (4 -> 2) instead of refusing to draw a body.
+        let mut rng = fastrand::Rng::with_seed(0);
+        assert_eq!(
+            draw_attn_gene(12, &[4], &mut rng),
+            crate::graph::node::NodeBodyGene::Attn { heads: 2 }
+        );
+        assert_eq!(
+            draw_attn_gene(7, &[3], &mut rng),
+            crate::graph::node::NodeBodyGene::Linear,
+            "an odd width still falls back to linear"
         );
     }
 

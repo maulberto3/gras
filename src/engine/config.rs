@@ -9,7 +9,7 @@ use crate::utils::fitness::Metric;
 pub use super::breed::cull::{CrossCullPolicy, MutationCullPolicy};
 pub use super::clock::lottery::{
     DEFAULT_TRAIN_MERIT_LEARN_ONLY, DEFAULT_TRAIN_MERIT_P_MAX, DEFAULT_TRAIN_MERIT_P_MIN,
-    DEFAULT_TRAIN_TICKET, TrainTicket,
+    DEFAULT_TRAIN_TICKET, DEFAULT_TRAIN_TICKET_MAX, TrainTicket,
 };
 pub use super::clock::smoothing::{DEFAULT_MEAN_TYPE, MeanType, SMOOTHING_WINDOW};
 pub use super::clock::stop::{DEFAULT_MAX_STEPS, RaceSnapshot, StopFn, StopReason};
@@ -38,6 +38,11 @@ pub const DEFAULT_WORST_SAVE_TOPOLOGY: bool = false;
 /// key off.
 pub const DEFAULT_CHECKPOINT_EVERY: usize = 25;
 
+/// Default for `set_batch_resample`: `true` = each clock draws a fresh random sample from the
+/// train pool with replacement, so every clock mixes rows from random places; `false` = each
+/// clock walks the era's shuffled train pool round-robin (the historical window).
+pub const DEFAULT_BATCH_RESAMPLE: bool = true;
+
 /// Default for `RaceConfig::run::save_weights_at_stop`: OFF. The stop snapshot is a RECORD of the
 /// race; the checkpoint is the resume artifact that actually needs weights.
 pub const DEFAULT_SAVE_WEIGHTS_AT_STOP: bool = false;
@@ -53,8 +58,9 @@ pub const DEFAULT_CROSSOVER_SHARE: f32 = 0.1;
 pub const DEFAULT_MUTATION_SHARE: f32 = 0.05;
 /// Learning pace OFF: the shares are dealt every clock, the pre-knob arithmetic.
 pub const DEFAULT_EVOLVE_EVERY_UPDATES: usize = 0;
-/// Clocks without a deal before the pace deals the clock-paced count anyway.
-pub const DEFAULT_EVOLVE_MAX_WAIT: usize = 8;
+/// FITNESS PACE OFF (`set_evolution_every_fitness`): `0.0` = the rolls are paced by updates
+/// (or by the clock), not by the field's learning speed in fitness per clock.
+pub const DEFAULT_EVOLVE_EVERY_FITNESS: f32 = 0.0;
 
 /// Default champion set: the reference's `pop / 10`, read at the conservative default population
 /// 10 — one saved net.
@@ -79,8 +85,13 @@ pub const DEFAULT_RECOVERY_TOLERANCE: f32 = 0.0;
 /// Default INIT PROBATION (`set_pop_init_probation_steps`): `0` = nothing is withheld beyond the born shields, which is exactly what every run before the knob did.
 pub const DEFAULT_INIT_PROBATION_STEPS: usize = 0;
 
+/// Default for the RANK-ONE SHIELD (`set_pop_shield_rank_one`): `false` = rank 1 is
+/// cullable like every other net; `true` = whoever holds rank 1 of the live ranking is
+/// cull-immune for the whole run.
+pub const DEFAULT_SHIELD_RANK_ONE: bool = false;
+
 /// Default width when a `SelectionMethod::Tournament` is chosen — the examples'
-/// `--tournament-size`. The engine's default parent draw is `SelectionMethod::Roulette`, not a tournament.
+/// `--tournament-size`. The engine's default parent draw is `SelectionMethod::RouletteUpdates`, not a tournament.
 pub const DEFAULT_TOURNAMENT_SIZE: usize = 2;
 
 /// Default: the fitter parent is the crossover base.
@@ -129,6 +140,10 @@ pub struct PopulationConfig {
     pub crossover_probation_steps: usize,
     /// INIT PROBATION (`set_pop_init_probation_steps`): clocks the run spends WITHOUT evolution — no culls, no births — however cull-eligible the population already is.
     pub init_probation_steps: usize,
+    /// RANK-ONE SHIELD (`set_pop_shield_rank_one`): `true` = the net holding rank 1 of
+    /// the live ranking is cull-immune for the whole run (the shield follows the place,
+    /// not the identity). `false` = rank 1 is cullable like every other net.
+    pub shield_rank_one: bool,
     /// Post-update RECOVERY streak cap: after a real update whose reading comes in WORSE than the net's standing going in, up to `recovery_retries` extra real updates are taken.
     pub recovery_retries: usize,
     /// Recovery tolerance: how far a reading may fall below the net's standing WITHOUT earning a rescue, as a FRACTION of that standing (`0.2` = a fifth).
@@ -145,6 +160,7 @@ impl Default for PopulationConfig {
             mutation_probation_steps: DEFAULT_MUTATION_PROBATION_STEPS,
             crossover_probation_steps: DEFAULT_CROSSOVER_PROBATION_STEPS,
             init_probation_steps: DEFAULT_INIT_PROBATION_STEPS,
+            shield_rank_one: DEFAULT_SHIELD_RANK_ONE,
             recovery_retries: DEFAULT_RECOVERY_RETRIES,
             recovery_tolerance: DEFAULT_RECOVERY_TOLERANCE,
             recovery_same_seed: DEFAULT_RECOVERY_SAME_SEED,
@@ -164,17 +180,21 @@ pub struct EvolutionConfig {
     /// NLP step per clock) is not turned over faster than it learns. `0` = clock-paced, the
     /// classic `round(share · pop)` every clock, bit for bit.
     pub evolve_every_updates: usize,
-    /// The pace's escape hatch: after this many clocks without a deal, deal the clock-paced count
-    /// anyway, so a field that has stopped learning cannot freeze evolution forever. `0` = no
-    /// escape (only meaningful when `evolve_every_updates > 0`).
-    pub evolve_max_wait: usize,
+    /// FITNESS PACE (`set_evolution_every_fitness`): when `> 0.0`, each channel scales its rolls
+    /// with the field's learning speed: a smoothed direction-aware gain of this much in best
+    /// smoothed fitness per clock deals the full clock batch (`share · pop`), half deals half,
+    /// and no gain deals none. Each channel is capped at one population per clock. When
+    /// `evolve_every_updates` is also `> 0`, it gates the pace: no rolls deal until the median
+    /// net gained that many updates since the last deal. `0.0` = off.
+    pub evolve_every_fitness: f32,
     /// Who a surviving crossover child evicts (crossover-only; immigrants follow `mutation_cull_policy`).
     pub crossover_cull_policy: CrossCullPolicy,
     /// Who a firing mutation roll evicts (mutation-only; crossover children follow `crossover_cull_policy`).
     pub mutation_cull_policy: MutationCullPolicy,
     /// Crossover operator pool (`"one-point"` | `"uniform"` | `"one-point-tail"`), drawn uniformly per attempt. Empty ⇒ all three. The pre-2.5 underscore spellings still parse.
     pub crossover_ops_pool: Vec<String>,
-    /// How a crossover attempt draws its parents: [`SelectionMethod::Roulette`] (default), a `Tournament { k }`, or [`SelectionMethod::Elite`].
+    /// How a crossover attempt draws its parents: [`SelectionMethod::RouletteUpdates`] (default: fitness × updates),
+    /// [`SelectionMethod::Roulette`], a `Tournament { k }`, or [`SelectionMethod::Elite`].
     pub crossover_selection: SelectionMethod,
     /// Fitter parent as the crossover BASE (`set_crossover_fitter_base`).
     pub crossover_fitter_base: bool,
@@ -189,7 +209,7 @@ impl Default for EvolutionConfig {
         Self {
             crossover_share: DEFAULT_CROSSOVER_SHARE,
             evolve_every_updates: DEFAULT_EVOLVE_EVERY_UPDATES,
-            evolve_max_wait: DEFAULT_EVOLVE_MAX_WAIT,
+            evolve_every_fitness: DEFAULT_EVOLVE_EVERY_FITNESS,
             mutation_share: DEFAULT_MUTATION_SHARE,
             crossover_cull_policy: CrossCullPolicy::default(),
             mutation_cull_policy: MutationCullPolicy::default(),
@@ -234,6 +254,10 @@ pub struct LotteryConfig {
     pub train_merit_p_min: f32,
     /// Lottery ceiling `p_max`: the best net's chance of a ticket each clock.
     pub train_merit_p_max: f32,
+    /// Ticket CAP `ticket_max` (`set_train_ticket_max`): the largest share of the graded field
+    /// that may win a ticket in one clock (`1.0` = no cap, the default). The band still grades
+    /// every net; only an overflow above the cap is trimmed.
+    pub train_ticket_max: f32,
     /// The lottery's two LEGS (`set_train_ticket`): which fit place earns the ticket and which side of the updates field it multiplies in.
     pub train_ticket: TrainTicket,
     /// LEARN-ONLY lottery (`set_ticket_learn_only`): `true` = a lost ticket costs the weight UPDATE, not the STEP.
@@ -245,6 +269,7 @@ impl Default for LotteryConfig {
         Self {
             train_merit_p_min: DEFAULT_TRAIN_MERIT_P_MIN,
             train_merit_p_max: DEFAULT_TRAIN_MERIT_P_MAX,
+            train_ticket_max: DEFAULT_TRAIN_TICKET_MAX,
             train_ticket: DEFAULT_TRAIN_TICKET,
             train_merit_learn_only: DEFAULT_TRAIN_MERIT_LEARN_ONLY,
         }
@@ -273,8 +298,9 @@ pub struct TopologyConfig {
     /// eli5: empty means `[linear]`, NOT "all" — attention is opt-in, because it needs a
     /// `seq_len` to size its tables and it changes what a single node can see.
     pub body_pool: Vec<String>,
-    /// Head-count pool an `attn` draw picks from (empty ⇒ `[2, 4]`). A count the node's
-    /// width cannot split evenly is repaired; an odd width falls back to `linear`.
+    /// Head-count pool an `attn` draw picks from (empty ⇒ `[2, 4]`). Only counts that
+    /// divide the node's width with an even slice per head are searched; if none fit,
+    /// the repair rule falls back, and an odd width falls back to `linear`.
     pub heads_pool: Vec<usize>,
     /// Topology template (input/output dims, hidden node ranges, dropout, etc.) shared by every individual in the run.
     pub options: crate::graph::topology::TopologyOptions,
@@ -336,6 +362,10 @@ pub struct RunSettings {
     pub run_name: Option<String>,
     /// Share of the dataset held out for EVAL: the rows a net is SCORED on and never trained.
     pub eval_share: f32,
+    /// FRESH SAMPLE per clock (`set_batch_resample`): `true` (default) draws each clock's train
+    /// batch at random from the train pool with replacement, so every clock mixes rows from
+    /// random places; `false` walks one shuffled order instead.
+    pub batch_resample: bool,
     /// At stop, save each champion's topology markdown. Default true.
     pub champion_save_topology: bool,
     /// OPT-IN inheritance: load the newest compatible PREVIOUS experiment's champions into first founder slots. Default false.
@@ -357,6 +387,7 @@ impl Default for RunSettings {
             log_level: LogLevel::default(),
             run_name: None,
             eval_share: DEFAULT_EVAL_SHARE,
+            batch_resample: DEFAULT_BATCH_RESAMPLE,
             champion_save_topology: DEFAULT_CHAMPION_SAVE_TOPOLOGY,
             champion_previous_load: DEFAULT_CHAMPION_PREVIOUS_LOAD,
             champion_previous_dir: None,
@@ -521,9 +552,12 @@ impl RaceConfig {
         let mut cfg = RaceConfig::defaults();
         cfg.population.pop_size = snap.pop_size;
         cfg.run.checkpoint_every = snap.checkpoint_every;
+        cfg.run.batch_resample = snap.batch_resample;
         cfg.run.save_weights_at_stop = snap.save_weights_at_stop;
         cfg.evolution.crossover_share = snap.crossover_share;
         cfg.evolution.mutation_share = snap.mutation_share;
+        cfg.evolution.evolve_every_updates = snap.evolve_every_updates;
+        cfg.evolution.evolve_every_fitness = snap.evolve_every_fitness.max(0.0);
         // A header written before the gate recorded no floor: `0.0` replays it unchanged.
         cfg.evolution.mutation_novelty_min = snap.mutation_novelty_min;
         cfg.evolution.mutation_novelty_draws = snap.mutation_novelty_draws.max(1);
@@ -544,6 +578,7 @@ impl RaceConfig {
         cfg.ranking.selection_metrics = snap.selection_metrics.clone();
         cfg.lottery.train_merit_p_min = snap.train_merit_p_min;
         cfg.lottery.train_merit_p_max = snap.train_merit_p_max;
+        cfg.lottery.train_ticket_max = snap.train_ticket_max.clamp(0.0, 1.0);
         cfg.lottery.train_merit_learn_only = snap.train_merit_learn_only;
         cfg.ranking.policy_scoped_fitness = snap.policy_scoped_fitness;
         cfg.run.worst_save_topology = snap.worst_save_topology;
@@ -557,18 +592,21 @@ impl RaceConfig {
         cfg.population.mutation_probation_steps = snap.mutation_probation_steps;
         cfg.population.crossover_probation_steps = snap.crossover_probation_steps;
         cfg.population.init_probation_steps = snap.init_probation_steps;
+        cfg.population.shield_rank_one = snap.shield_rank_one;
         cfg.population.recovery_retries = snap.recovery_retries;
         cfg.population.recovery_tolerance = snap.recovery_tolerance;
         cfg.population.recovery_same_seed = snap.recovery_same_seed;
         // Read the recorded spelling through the policy's OWN parser, so a renamed display label
-        // (and every legacy alias it still accepts) resumes at the same arm. Unknown text —
-        // including a pre-removal `inverse_fitness` — resumes at the `#[default]` arm.
+        // (and every legacy alias it still accepts) resumes at the same arm. Unknown text resumes
+        // at the `#[default]` arm.
         cfg.evolution.crossover_cull_policy =
             snap.crossover_cull_policy.parse().unwrap_or_default();
         cfg.evolution.mutation_cull_policy = snap.mutation_cull_policy.parse().unwrap_or_default();
         let selection = snap.crossover_selection.to_ascii_lowercase();
         cfg.evolution.crossover_selection = if selection.contains("elite") {
             SelectionMethod::Elite
+        } else if selection.contains("roulette-updates") || selection.contains("roulette_updates") {
+            SelectionMethod::RouletteUpdates
         } else if selection.contains("tournament") {
             let k = selection
                 .split(|c: char| !c.is_ascii_digit())
@@ -890,15 +928,15 @@ mod tests {
         assert_eq!(ran.score(), ran.fam_center, "the score IS the centre");
     }
 
-    /// The parent draw defaults to fitness-proportionate ROULETTE; the tournament and elite arms
-    /// must survive the round-trip untouched.
+    /// The parent draw defaults to fitness × updates ROULETTE; the plain roulette, tournament and
+    /// elite arms must survive the round-trip untouched.
     #[test]
     fn crossover_selection_defaults_to_roulette_and_round_trips() {
         use crate::evolution::selection::SelectionMethod;
         assert_eq!(
             RaceConfig::defaults().evolution.crossover_selection,
-            SelectionMethod::Roulette,
-            "the knob's default is the fitness-proportionate draw"
+            SelectionMethod::RouletteUpdates,
+            "the knob's default is the fitness × updates draw"
         );
         let cfg = RaceConfig::builder()
             .set_crossover_selection(SelectionMethod::Tournament { tournament_size: 3 })
@@ -913,6 +951,10 @@ mod tests {
             "tournament(size=3)"
         );
         assert_eq!(SelectionMethod::Roulette.to_string(), "roulette");
+        assert_eq!(
+            SelectionMethod::RouletteUpdates.to_string(),
+            "roulette-updates"
+        );
         assert_eq!(SelectionMethod::Elite.to_string(), "elite");
     }
 

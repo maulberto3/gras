@@ -135,6 +135,7 @@ impl Display for SelectionMethod {
                 write!(f, "tournament(size={tournament_size})")
             }
             SelectionMethod::Roulette => write!(f, "roulette"),
+            SelectionMethod::RouletteUpdates => write!(f, "roulette-updates"),
             SelectionMethod::Elite => write!(f, "elite"),
         }
     }

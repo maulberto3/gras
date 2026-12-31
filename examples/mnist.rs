@@ -417,7 +417,7 @@ struct Cli {
     )]
     challenge_prob: f32,
 
-    /// Adam step size for every net's optimizer.
+    /// Learning rate (the optimizer step size) for every net.
     #[arg(long, value_name = "F32", default_value_t = LEARNING_RATE, help_heading = "Model (tabular)")]
     lr: f32,
 
@@ -482,7 +482,8 @@ struct Cli {
     )]
     hidden_max: usize,
 
-    /// Inputs per node: the lower sampling bound.
+    /// Input PORTS per hidden node: the lower sampling bound. `1` keeps every node a
+    /// single-stream stage; it is not the number of Input nodes (there is always one).
     #[arg(
         long,
         value_name = "N",
@@ -491,7 +492,7 @@ struct Cli {
     )]
     inputs_min: usize,
 
-    /// Inputs per node: the upper sampling bound.
+    /// Input ports per hidden node: the upper sampling bound.
     #[arg(
         long,
         value_name = "N",
@@ -500,7 +501,7 @@ struct Cli {
     )]
     inputs_max: usize,
 
-    /// Outputs per node: the lower sampling bound.
+    /// Output PORTS per hidden node: the lower sampling bound.
     #[arg(
         long,
         value_name = "N",
@@ -509,7 +510,7 @@ struct Cli {
     )]
     outputs_min: usize,
 
-    /// Outputs per node: the upper sampling bound.
+    /// Output ports per hidden node: the upper sampling bound.
     #[arg(
         long,
         value_name = "N",
@@ -547,11 +548,11 @@ struct Cli {
     )]
     dropout: f32,
 
-    /// Recurrence: every hidden node whose input width equals its output width (64 → 64 is
-    /// common) feeds its pre-activation back through its OWN layer once — the same weights,
-    /// twice. A net whose input width also equals its output width sweeps its whole graph
-    /// twice; 784 → 10 MNIST nets only get the hidden-node loops. A crossover child can
-    /// drift the gene either way.
+    /// Recurrence: every hidden node whose own layer input width (the max output width of its
+    /// wired sources) equals its output width (64 → 64 is common) feeds its pre-activation back
+    /// through its OWN layer once — the same weights, twice. A net whose input width also equals
+    /// its output width sweeps its whole graph twice; 784 → 10 MNIST nets only get the
+    /// hidden-node loops. A crossover child can drift the gene either way.
     #[arg(
         long,
         value_name = "BOOL",
@@ -580,7 +581,7 @@ const DEFAULT_OVERRIDES: &[(&str, &str)] = &[
     ("crossover_cull_policy", "least-fit-most-updates"),
     ("crossover_turnover", "0.1"),
     ("crossover_probation", "10"),
-    ("mutation_cull_policy", "least-fit"),
+    ("mutation_cull_policy", "least-fit-most-updates"),
     ("mutation_turnover", "0.05"),
     ("mutation_probation", "10"),
 ];
@@ -588,6 +589,8 @@ const DEFAULT_OVERRIDES: &[(&str, &str)] = &[
 /// Parse the CLI with this example's defaults in place. `mut_arg` rewrites the default on the SAME
 /// argument, so `--help` prints the value a bare run uses and parsing below reads it back — one
 /// source of truth, and no `Option`-wrapping of knobs that every other example keeps plain.
+/// Beyond turnover and shields, MNIST pays its tickets most-fit-first (`train_ticket =
+/// most-fit`) instead of the shared least-fit-fewest-updates default.
 fn parse_cli() -> Cli {
     let mut cmd = <Cli as clap::CommandFactory>::command();
     for (id, value) in DEFAULT_OVERRIDES {

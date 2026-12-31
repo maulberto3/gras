@@ -124,6 +124,79 @@ fn next_token_nll_rows(pred: &Variable, y: &Variable) -> Result<Variable> {
     total.sub(&picked)
 }
 
+/// Per-position weights for next-token NLL, mean ONE over the `time` positions.
+///
+/// `blend = 0.0` is uniform (every position weight `1.0`); `blend = 1.0` is the
+/// full linear context ramp (`(i + 1) / mean(i + 1)`, so the last position has
+/// `time` times the weight of the first); values between blend the two. This
+/// leaves the loss scale unchanged, so it can be compared directly with plain NLL.
+pub fn position_weights(time: usize, blend: f32) -> Vec<f32> {
+    if time == 0 {
+        return Vec::new();
+    }
+    let blend = if blend.is_finite() {
+        blend.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let t = time as f32;
+    let linear_mean = (t + 1.0) / 2.0;
+    (0..time)
+        .map(|i| {
+            let linear = (i + 1) as f32 / linear_mean;
+            (1.0 - blend) + blend * linear
+        })
+        .collect()
+}
+
+/// Shared weighted NLL: optional per-TOKEN weights (`weights[id]`) multiplied by
+/// an optional per-POSITION blend, all divided by the total weight so the result
+/// stays a weighted average NLL.
+fn next_token_nll_weighted_impl(
+    pred: &Variable,
+    y: &Variable,
+    token_weights: Option<&[f32]>,
+    position_blend: f32,
+) -> Result<Variable> {
+    let shape = pred.data().shape();
+    let rows = next_token_nll_rows(pred, y)?;
+    if shape[0] * shape[1] == 0 {
+        return Ok(Variable::new(
+            flodl::Tensor::from_f32(&[0.0], &[1], pred.data().device())?,
+            false,
+        ));
+    }
+    let time = shape[1] as usize;
+    let pos = position_weights(time, position_blend);
+    let per_position: Vec<f32> = match token_weights {
+        Some(weights) => {
+            let ids = y.data().to_i64_vec()?;
+            ids.iter()
+                .enumerate()
+                .map(|(i, &id)| weights.get(id as usize).copied().unwrap_or(0.0) * pos[i % time])
+                .collect()
+        }
+        None => {
+            let mut all = Vec::with_capacity((shape[0] * shape[1]) as usize);
+            for _ in 0..shape[0] {
+                all.extend_from_slice(&pos);
+            }
+            all
+        }
+    };
+    let w = flodl::Tensor::from_f32(&per_position, &[shape[0], shape[1]], pred.data().device())?;
+    let weight_sum = w.sum()?.item()? as f32;
+    // eli5: every weight this batch touched was zero — no weighted average
+    // exists, so fall back to the plain mean rather than divide by zero.
+    if weight_sum <= 0.0 {
+        return rows.mean();
+    }
+    let denom = flodl::Tensor::from_f32(&[weight_sum], &[1], pred.data().device())?;
+    rows.mul(&Variable::new(w, false))?
+        .sum()?
+        .div(&Variable::new(denom, false))
+}
+
 /// [`next_token_nll_loss`] with a per-TOKEN weight table (`weights[id]`): the
 /// same rows, each multiplied by the weight of the character that actually came
 /// next, then divided by the total weight — a weighted average, not a weighted
@@ -136,30 +209,27 @@ pub fn next_token_weighted_nll_loss(
     y: &Variable,
     weights: &[f32],
 ) -> Result<Variable> {
-    let shape = pred.data().shape();
-    let rows = next_token_nll_rows(pred, y)?;
-    if shape[0] * shape[1] == 0 {
-        return Ok(Variable::new(
-            flodl::Tensor::from_f32(&[0.0], &[1], pred.data().device())?,
-            false,
-        ));
-    }
-    let ids = y.data().to_i64_vec()?;
-    let per_position: Vec<f32> = ids
-        .iter()
-        .map(|&id| weights.get(id as usize).copied().unwrap_or(0.0))
-        .collect();
-    let w = flodl::Tensor::from_f32(&per_position, &[shape[0], shape[1]], pred.data().device())?;
-    let weight_sum = w.sum()?.item()? as f32;
-    // eli5: every weight this batch touched was zero — no weighted average
-    // exists, so fall back to the plain mean rather than divide by zero.
-    if weight_sum <= 0.0 {
-        return rows.mean();
-    }
-    let denom = flodl::Tensor::from_f32(&[weight_sum], &[1], pred.data().device())?;
-    rows.mul(&Variable::new(w, false))?
-        .sum()?
-        .div(&Variable::new(denom, false))
+    next_token_nll_weighted_impl(pred, y, Some(weights), 0.0)
+}
+
+/// [`next_token_nll_loss`] weighted by WINDOW POSITION (`blend` from
+/// [`position_weights`]): later positions, which have more left context, can
+/// count more while earlier positions still contribute. `blend = 0` is the
+/// plain equal-position NLL.
+pub fn next_token_position_nll_loss(pred: &Variable, y: &Variable, blend: f32) -> Result<Variable> {
+    next_token_nll_weighted_impl(pred, y, None, blend)
+}
+
+/// [`next_token_weighted_nll_loss`] with a per-POSITION context blend applied
+/// at the same time: the two weights multiply per target position, then the
+/// total is normalised by their sum.
+pub fn next_token_weighted_nll_loss_with_position(
+    pred: &Variable,
+    y: &Variable,
+    weights: &[f32],
+    position_blend: f32,
+) -> Result<Variable> {
+    next_token_nll_weighted_impl(pred, y, Some(weights), position_blend)
 }
 
 /// Next-token negative log-likelihood for a `[batch, time, vocab]` prediction

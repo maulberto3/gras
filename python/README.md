@@ -115,12 +115,12 @@ that engine accepts:
 |---|---|
 | `activation_pool` | `identity`, `relu`, `gelu`, `silu`, `selu`, `tanh`, `sigmoid`, `mish`, `leaky_relu`, `elu`, `gelu_tanh`, `softplus`, `hardswish`, `hardsigmoid`, `sin`, `cos`, `softmax`, `log_softmax` |
 | `combine_op_pool` | `add`, `mean`, `max`, `min`, `mul`, `sub`, `div` |
-| `crossover_cull_policy` | `least_fit`, `random`, `most_tickets`, `least_fit_most_updates` |
+| `crossover_cull_policy` | `least_fit`, `most_fit`, `fitness`, `inverse_fitness`, `random`, `most_tickets_prob`, `least_fit_most_updates`, `most_fit_least_updates` |
 | `crossover_ops_pool` | `one_point`, `uniform` |
-| `crossover_selection` | `roulette`, `tournament` |
+| `crossover_selection` | `roulette-updates`, `roulette`, `tournament` |
 | `feature_split` | `full`, `random`, `exclusive`, `chunks` |
 | `log_level` | `none`, `summ`, `minimal`, `debug`, `trace` |
-| `mutation_cull_policy` | `least_fit`, `random`, `most_tickets`, `least_fit_most_updates` |
+| `mutation_cull_policy` | `least_fit`, `most_fit`, `fitness`, `inverse_fitness`, `random`, `most_tickets_prob`, `least_fit_most_updates`, `most_fit_least_updates` |
 | `standardize_op_pool` | `identity`, `layernorm`, `rmsnorm`, `instancenorm`, `groupnorm` |
 | `train_ticket` | `most-fit`, `most-fit-fewest-updates`, `most-fit-most-updates`, `least-fit-fewest-updates`, `least-fit-most-updates`, `least-fit` |
 
@@ -144,6 +144,11 @@ no algorithm to pick. `gras.losses()`, `gras.metrics()`, `gras.optimizers()` and
 the rest list one concept at a time, and `gras.defaults()` is every numeric
 default a fresh `RaceConfig()` holds. An unknown name is refused when the engine
 is built — before the first step — with the valid set in the message.
+
+The latest engine controls are also available on `RaceConfig`:
+`train_ticket_max` (`1.0` = no cap), `shield_rank_one` (`False`),
+`batch_resample` (`True`), and `evolve_every_fitness` (`0.0` = off).
+They are included in `gras.defaults()` and recorded in `engine.json`.
 
 ## Determinism is the product
 

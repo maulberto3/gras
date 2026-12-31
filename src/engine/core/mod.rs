@@ -107,6 +107,9 @@ pub struct CoreEngine {
     /// The ticket probability the coin last COMPARED for each net, captured AT THE DRAW
     /// (`step_one_net_in_frame`).
     pub(crate) last_ticket_p: HashMap<String, f32>,
+    /// The ticket WINNERS of the last dealt clock (`ticket_winners`), so the debug card and the
+    /// cap read one decision.
+    pub(crate) last_ticket_winners: std::collections::HashSet<String>,
     /// Wall-clock start for the wall-clock stop criterion.
     pub(crate) started_at_wall: std::time::Instant,
     /// Wall-clock seconds accumulated by EARLIER sessions (stop → resume cycles):
@@ -126,12 +129,16 @@ pub struct CoreEngine {
     /// LEARNING PACE (`config.evolution.evolve_every_updates`): the median `U` the field had
     /// when the last rolls were dealt, the debit side of `rolls ∝ Δmedian_U / d`.
     pub(crate) pace_last_deal_u: f32,
+    /// FITNESS PACE (`config.evolution.evolve_every_fitness`): the direction-adjusted best
+    /// smoothed fitness the field showed on the previous clock, so the gain per clock can be read.
+    pub(crate) pace_best_quality: Option<f32>,
+    /// FITNESS PACE: smoothed direction-adjusted fitness gain per clock (EMA over the last
+    /// [`crate::engine::breed::evolve::FITNESS_SPEED_WINDOW`] clocks), which scales the roll count.
+    pub(crate) pace_speed: f32,
     /// The fraction of a roll the pace has accrued but not dealt, per channel — so a slow
     /// trainer is not rounded to "nothing ever" at low shares.
     pub(crate) pace_carry_cross: f32,
     pub(crate) pace_carry_mut: f32,
-    /// The clock the last rolls were dealt at (the `evolve_max_wait` escape reads it).
-    pub(crate) pace_last_deal_clock: usize,
     /// THIS clock's dealt roll budget, recorded when the clock deals so the reporting layer
     /// (rollup lines, stop card, the `←` cull marks) reads the SAME numbers the loop ran.
     /// `None` = pace off, and `rolls_at` stays the pure share arithmetic.
@@ -212,6 +219,7 @@ impl CoreEngine {
             rolling_epoch: HashMap::new(),
             rolling_trend: HashMap::new(),
             last_ticket_p: HashMap::new(),
+            last_ticket_winners: std::collections::HashSet::new(),
             started_at_wall: std::time::Instant::now(),
             elapsed_base_secs: 0,
             step_started_at_wall: std::time::Instant::now(),
@@ -219,9 +227,10 @@ impl CoreEngine {
             accounting: crate::state::RunAccounting::default(),
             initial_population_counted: false,
             pace_last_deal_u: 0.0,
+            pace_best_quality: None,
+            pace_speed: 0.0,
             pace_carry_cross: 0.0,
             pace_carry_mut: 0.0,
-            pace_last_deal_clock: 0,
             clock_rolls: None,
             children_born_at_clock: HashMap::new(),
             minimal_prev_means: None,
@@ -640,6 +649,7 @@ impl CoreEngine {
                     BatchStream::new(run_seed, batch_size.unwrap_or(default_batch_size), split)
                         .with_eval_batch_size(eval_batch_size.unwrap_or(default_batch_size))
                         .with_checkpoint_every(config.run.checkpoint_every)
+                        .with_batch_resample(config.run.batch_resample)
                         .stratified(dataset),
                 )
             }
@@ -689,6 +699,7 @@ impl CoreEngine {
             rolling_epoch: HashMap::new(),
             rolling_trend: HashMap::new(),
             last_ticket_p: HashMap::new(),
+            last_ticket_winners: std::collections::HashSet::new(),
             started_at_wall: std::time::Instant::now(),
             elapsed_base_secs: 0,
             step_started_at_wall: std::time::Instant::now(),
@@ -696,9 +707,10 @@ impl CoreEngine {
             accounting: crate::state::RunAccounting::default(),
             initial_population_counted: false,
             pace_last_deal_u: 0.0,
+            pace_best_quality: None,
+            pace_speed: 0.0,
             pace_carry_cross: 0.0,
             pace_carry_mut: 0.0,
-            pace_last_deal_clock: 0,
             clock_rolls: None,
             children_born_at_clock: HashMap::new(),
             step_evolve: StepEvolve::default(),
@@ -990,6 +1002,10 @@ impl CoreEngine {
                     "train_merit_p_max (p_max)".to_string(),
                     fmt_cfg(self.config.lottery.train_merit_p_max),
                 ),
+                (
+                    "train_ticket_max (ticket_max)".to_string(),
+                    fmt_cfg(self.train_ticket_max()),
+                ),
                 // Which NET the ticket favours, on both legs, spelled out so a reader does not
                 // have to interpret a pair of booleans.
                 (
@@ -1058,6 +1074,10 @@ impl CoreEngine {
                 (
                     "crossover_probation_steps",
                     self.config.population.crossover_probation_steps.to_string(),
+                ),
+                (
+                    "shield_rank_one",
+                    self.config.population.shield_rank_one.to_string(),
                 ),
             ] {
                 manifest.push((k.to_string(), v));
@@ -1488,33 +1508,10 @@ impl CoreEngine {
             // One lottery field per clock, built BEFORE anyone steps: every net is graded against
             // the same pre-clock readings (order-independent) and the walk over live nets happens
             let lottery = self.lottery_frame();
-            // THE COIN NEVER STARVES THE WHOLE GROUP.
-            let forced_ticket: Option<(String, f32)> = lottery.and_then(|frame| {
-                let mut best: Option<(String, f32)> = None;
-                for hash in &hashes {
-                    let p = self.train_lottery_p_eff(hash, Some(frame));
-                    if self.train_lottery_draws_at(hash, clock, p) {
-                        return None; // a real ticket exists: nothing to force
-                    }
-                    let better = match &best {
-                        None => true,
-                        Some((held, top)) => p > *top || (p == *top && hash < held),
-                    };
-                    if better {
-                        best = Some((hash.clone(), p));
-                    }
-                }
-                best
-            });
-            let forced_ticket = forced_ticket.map(|(hash, _)| hash);
-            if let Some(hash) = &forced_ticket {
-                info!(
-                    "step {} │ lottery │ every net in the group lost its draw — {} takes the clock on the highest chance (p={}) so the clock is not pinned",
-                    clock,
-                    &hash[..8.min(hash.len())],
-                    fmt_cfg(self.train_lottery_p_eff(hash, lottery)),
-                );
-            }
+            // THE CLOCK'S TICKETS, decided ONCE before anyone steps: `ticket_winners` applies the
+            // `train_ticket_max` cap to the coin's winners and never starves the whole group.
+            let ticket_winners = lottery.map(|frame| self.ticket_winners(&hashes, frame, clock));
+            self.last_ticket_winners = ticket_winners.clone().unwrap_or_default();
             // The rollup is the only consumer of the skipped-update tally, so its two O(n) sums
             // only run when a line will actually be printed.
             let rollup_on = self.log_level == crate::engine::config::LogLevel::Summ;
@@ -1563,8 +1560,9 @@ impl CoreEngine {
                 }
                 // A trainer error DURING an interrupt IS the interrupt (SIGINT hits the whole
                 // process group, so a bridge child dies first): route it into the graceful path.
-                let forced = forced_ticket.as_deref() == Some(hash.as_str());
-                if let Err(e) = self.step_one_net_in_frame(hash, clock, lottery, forced) {
+                if let Err(e) =
+                    self.step_one_net_in_frame(hash, clock, lottery, ticket_winners.as_ref())
+                {
                     let flagged = self
                         .interrupt_flag
                         .as_ref()
@@ -2067,6 +2065,7 @@ const MANIFEST_ORDER: &[&str] = &[
     "max_steps",
     "checkpoint_every",
     "eval_share",
+    "batch_resample",
     // ranking — what the score IS
     "fitness",
     "mean_type",
@@ -2078,6 +2077,7 @@ const MANIFEST_ORDER: &[&str] = &[
     "train_merit_learn_only",
     "train_merit_p_min (p_min)",
     "train_merit_p_max (p_max)",
+    "train_ticket_max (ticket_max)",
     "train_ticket",
     "lottery tilt",
     "recovery",
@@ -2096,6 +2096,7 @@ const MANIFEST_ORDER: &[&str] = &[
     "champion_count",
     "champion_save",
     "init_probation_steps",
+    "shield_rank_one",
     // topology and tensor shape
     "feature_split_pool",
     "topology drift",
@@ -2209,6 +2210,15 @@ fn semantic_rows(config: &crate::engine::config::RaceConfig) -> Vec<(String, Str
                 fmt_cfg(run.eval_share),
                 fmt_cfg(run.eval_share * 100.0)
             ),
+        ),
+        (
+            "batch_resample".to_string(),
+            if run.batch_resample {
+                "fresh random sample each clock"
+            } else {
+                "era-shuffled window walk"
+            }
+            .to_string(),
         ),
         (
             "init_probation_steps".to_string(),

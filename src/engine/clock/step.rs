@@ -23,8 +23,10 @@
 
 use flodl::tensor::Result;
 
+use std::collections::HashSet;
+
 use crate::engine::core::{CoreEngine, NoopOptimizer};
-use crate::engine::reporting::format::{fmt_line, fmt_line_opt};
+use crate::engine::reporting::format::{fmt_cfg, fmt_line, fmt_line_opt};
 use crate::state::NetMetrics;
 #[cfg(debug_assertions)]
 use crate::utils::race_steps::eval_one_step;
@@ -32,6 +34,10 @@ use crate::utils::race_steps::eval_one_step;
 /// The min-max band's INTERIOR: every graded factor is pushed inside `[0.01, 0.99]`, so neither a factor nor the ticket product can sit exactly on an end.
 pub const MINMAX_FLOOR: f32 = 0.01;
 pub const MINMAX_CEIL: f32 = 0.99;
+
+/// Salt that separates the cap's seeded visit-order key from the coin's own
+/// `(run_seed ^ net, clock)` seed, so the visit order is not the draw order.
+const TRIM_SALT: u64 = 0x9E37_79B9_7F4A_9C15;
 
 /// The training lottery's per-clock FIELD: the population's best and worst merit,
 /// higher-is-better scale, snapshotted ONCE before any net steps.
@@ -52,16 +58,17 @@ impl CoreEngine {
     #[cfg(test)]
     pub(crate) fn step_one_net(&mut self, hash: &str, clock: usize) -> Result<()> {
         let frame = self.lottery_frame();
-        self.step_one_net_in_frame(hash, clock, frame, false)
+        self.step_one_net_in_frame(hash, clock, frame, None)
     }
 
-    /// [`Self::step_one_net`] with the clock's lottery field supplied by the caller.
+    /// [`Self::step_one_net`] with the clock's lottery field supplied by the caller and the
+    /// clock's already-decided ticket winners (`None` = draw this net's coin here).
     pub(crate) fn step_one_net_in_frame(
         &mut self,
         hash: &str,
         clock: usize,
         frame: Option<LotteryFrame>,
-        forced: bool,
+        winners: Option<&HashSet<String>>,
     ) -> Result<()> {
         // TRAIN-EVAL LOTTERY (armed by default at 0.25..0.75; `p_min = 1.0` disables it): a net may be denied the
         // clock's ticket.
@@ -70,9 +77,13 @@ impl CoreEngine {
             self.last_ticket_p.insert(hash.to_string(), p);
             // THE BORN TICKET is AUTOMATIC: a net that has never trained SKIPS the draw outright — its first update is granted, not paid, so it cannot idle its own shield away and `U`…
             let born = self.never_trained(hash);
-            // `draws_at` is the same draw the wrapper would make, with `p` already
-            // hand — one merit read per net per clock, not two.
-            if !forced && !born && !self.train_lottery_draws_at(hash, clock, p) {
+            // With the clock's ticket set decided up front, the cap has already been applied:
+            // membership IS the verdict. `None` keeps the per-net coin for single-net callers.
+            let granted = match winners {
+                Some(set) => set.contains(hash),
+                None => self.train_lottery_draws_at(hash, clock, p),
+            };
+            if !born && !granted {
                 // LEARN-ONLY: the coin withholds the UPDATE, never the STEP — the net runs its real trainer through the no-op optimizer, so it acts and is MEASURED on a fresh batch every…
                 return if self.config.lottery.train_merit_learn_only {
                     self.act_only_step(hash, clock, "NO TICKET (act-only)")
@@ -563,6 +574,24 @@ impl CoreEngine {
         Some(badness * (1.0 - self.updates_fraction(hash, &frame)))
     }
 
+    /// The mirror SPENT score: `Fm⁺ × Um⁻` — how well the net grades TIMES how few
+    /// updates it has spent, so a strong net the lottery has not paid ranks highest.
+    pub(crate) fn train_lottery_most_fit_least_updates_fraction(
+        &self,
+        hash: &str,
+        frame: Option<LotteryFrame>,
+        merit: Option<f32>,
+    ) -> Option<f32> {
+        let frame = frame?;
+        let (f, _, _) = self.grade_lottery_parts(hash, Some(frame), merit).ok()?;
+        let goodness = if self.config.lottery.train_ticket.fitness_inverted() {
+            1.0 - f
+        } else {
+            f
+        };
+        Some(goodness * self.updates_fraction(hash, &frame))
+    }
+
     /// The inverted min-max over a field: `1.0` at `min` and `0.0` at `max`, linear between, clamped outside — and both ends pushed inside `[MINMAX_FLOOR, MINMAX_CEIL]`, so no…
     pub(crate) fn inverted_minmax(value: usize, min: usize, max: usize) -> f32 {
         if max <= min {
@@ -585,6 +614,12 @@ impl CoreEngine {
             .train_merit_p_max
             .clamp(0.0, 1.0)
             .max(self.train_merit_p_min())
+    }
+
+    /// The ticket COUNT cap `ticket_max` (`set_train_ticket_max`), clamped to `[0, 1]`.
+    /// `1.0` = no cap.
+    pub(crate) fn train_ticket_max(&self) -> f32 {
+        self.config.lottery.train_ticket_max.clamp(0.0, 1.0)
     }
 
     /// Which END of the field earns the tickets, in one word — the manifest, the debug card
@@ -640,6 +675,87 @@ impl CoreEngine {
         let net = xxhash_rust::xxh3::xxh3_64(hash.as_bytes());
         let seed = crate::utils::seed::derive_seed(self.header.run_seed ^ net, clock);
         fastrand::Rng::with_seed(seed).f32() < p
+    }
+
+    /// THE CLOCK'S TICKET SET, decided ONCE before anyone steps.
+    ///
+    /// The born, shield and abstained (`p = 1.0`) nets always train and are NOT counted against
+    /// the cap. For the graded field, the cap works as a seeded random-order walk: visit the
+    /// graded nets in an order keyed by `(run_seed, hash, clock)`, throw each net's coin, keep
+    /// the ones that pass, and stop once `ceil(ticket_max × graded)` (at least 1) tickets are
+    /// given. So the cap is filled by the first passing nets in a seeded random order, never by
+    /// taking the top or bottom of the field. `ticket_max = 1.0` means no cap and reproduces
+    /// the per-net coin. If nobody drew a ticket and no exempt net takes the clock, the
+    /// highest-chance graded net is forced so the clock is not pinned.
+    pub(crate) fn ticket_winners(
+        &self,
+        hashes: &[String],
+        frame: LotteryFrame,
+        clock: usize,
+    ) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let mut field: Vec<(String, f32)> = Vec::new();
+        for h in hashes {
+            let p = self.train_lottery_p_eff(h, Some(frame));
+            let exempt = self.never_trained(h)
+                || self.on_probation(h)
+                || p >= 1.0
+                || self
+                    .train_lottery_parts(h, Some(frame), self.merit(h))
+                    .is_none();
+            if exempt {
+                out.insert(h.clone());
+                continue;
+            }
+            field.push((h.clone(), p));
+        }
+        let share = self.train_ticket_max();
+        if share >= 1.0 {
+            // No cap: every graded net plays its own coin, order does not matter.
+            for (h, p) in &field {
+                if self.train_lottery_draws_at(h, clock, *p) {
+                    out.insert(h.clone());
+                }
+            }
+        } else {
+            let allowed = ((share * field.len() as f32).ceil() as usize).max(1);
+            // Seeded random-order walk: same key every replay, independent of chance `p` and of
+            // the hash-set iteration order (key ties break by hash).
+            let visit_key = |h: &str| {
+                let net = xxhash_rust::xxh3::xxh3_64(h.as_bytes());
+                crate::utils::seed::derive_seed(self.header.run_seed ^ net ^ TRIM_SALT, clock)
+            };
+            field.sort_by(|a, b| {
+                visit_key(&a.0)
+                    .cmp(&visit_key(&b.0))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            let mut given = 0usize;
+            for (h, p) in &field {
+                if given >= allowed {
+                    break;
+                }
+                if self.train_lottery_draws_at(h, clock, *p) {
+                    out.insert(h.clone());
+                    given += 1;
+                }
+            }
+        }
+        if out.is_empty() {
+            // Only the force-one rule ranks by chance `p`: with no ticket in the field, the
+            // highest chance takes the clock (ties by hash).
+            field.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            if let Some((h, p)) = field.first() {
+                tracing::info!(
+                    "step {} │ lottery │ every net in the group lost its draw — {} takes the clock on the highest chance (p={}) so the clock is not pinned",
+                    clock,
+                    &h[..8.min(h.len())],
+                    fmt_cfg(*p),
+                );
+                out.insert(h.clone());
+            }
+        }
+        out
     }
 
     /// Map a merit onto `[0, 1]` against the population's own spread, on a higher-is-better scale:

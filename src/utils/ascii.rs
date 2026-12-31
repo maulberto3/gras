@@ -420,7 +420,9 @@ pub(crate) fn render_wire_diagram(nodes: &[AsciiNode], connections: &[Connection
 }
 
 /// Compact edge list with distance markers for a [`Topology`] — sorted
-/// source node, long-range jumps marked `>>>`.
+/// source node. Hops are TOPOLOGICAL LEVEL skips (`Topology::depths()`), the same
+/// measure the graph's wire thickness and `thickness (H)` use, not node-id gaps.
+/// Long-range jumps are marked `>>>`.
 pub(crate) fn edge_list(graph: &Topology) -> String {
     let mut out = String::new();
     let n = graph.connections.len();
@@ -441,14 +443,16 @@ pub(crate) fn edge_list(graph: &Topology) -> String {
     let mut sorted: Vec<&Connection> = graph.connections.iter().collect();
     sorted.sort_by_key(|c| (c.from.node, c.from.index, c.to.node, c.to.index));
 
+    let levels = graph.depths();
     for conn in sorted {
-        let dist = conn.to.node.saturating_sub(conn.from.node);
+        let dist = levels[conn.to.node]
+            .saturating_sub(levels[conn.from.node])
+            .max(1);
         let label = format!(
             "n{}_o{} → n{}_i{}",
             conn.from.node, conn.from.index, conn.to.node, conn.to.index
         );
         let marker = match dist {
-            0 => unreachable!("forward-only wiring"),
             1 => "  ·· ".to_string(),
             2 => "  >  ".to_string(),
             _ => format!("  {}>", ">".repeat(dist.saturating_sub(1))),
@@ -524,6 +528,65 @@ mod tests {
         assert!(
             out.lines().count() >= nodes.len() * 3,
             "every node still gets its box rows"
+        );
+    }
+
+    /// Edge-list hops are topological level skips, matching the mermaid wire stroke and
+    /// `thickness (H)` — not the node-id gap. A high-id node fed straight from the input can
+    /// sit one level down while its adjacent-id consumer sits many levels deep.
+    #[test]
+    fn edge_list_hops_are_topological_levels_not_node_id_gaps() {
+        use crate::graph::node::Node;
+
+        let mut g = Topology::new(0, None);
+        g.options.input_dim = Some(2);
+        g.options.output_dim = Some(1);
+        g.nodes.push(Node::new_input(0, 2));
+        for id in 1..=5 {
+            g.nodes.push(Node::new_hidden(id, 1, 1));
+        }
+        g.nodes.push(Node::new_output(6, 2, 1));
+        let wire = |from: usize, from_index: usize, to: usize, to_index: usize| Connection {
+            from: Port {
+                node: from,
+                index: from_index,
+            },
+            to: Port {
+                node: to,
+                index: to_index,
+            },
+        };
+        for c in [
+            wire(0, 0, 1, 0),
+            wire(0, 1, 5, 0),
+            wire(1, 0, 2, 0),
+            wire(2, 0, 3, 0),
+            wire(3, 0, 4, 0),
+            wire(4, 0, 6, 0),
+            wire(5, 0, 6, 1),
+        ] {
+            g.connections.push(c);
+        }
+        // Keep the explicit wires: `finalize()` re-wires the graph from its RNG.
+        assert_eq!(g.depths(), vec![0, 1, 2, 3, 4, 1, 5]);
+
+        let out = edge_list(&g);
+        let thin = out
+            .lines()
+            .find(|l| l.trim_start().starts_with("n0_o1 → n5_i0"))
+            .expect("the input → late-id wire is listed");
+        assert!(
+            thin.contains("·· (1)") && !thin.contains("long jump"),
+            "{thin}"
+        );
+
+        let thick = out
+            .lines()
+            .find(|l| l.trim_start().starts_with("n5_o0 → n6_i1"))
+            .expect("the late-id → output wire is listed");
+        assert!(
+            thick.contains("(4)") && thick.contains("4 hops  <<<< long jump"),
+            "{thick}"
         );
     }
 }
